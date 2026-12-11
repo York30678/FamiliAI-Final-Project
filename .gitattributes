@@ -1,0 +1,8 @@
+# 標記所有文字檔自動處理換行
+* text=auto
+
+# 明確指定特定檔案類型的換行符
+*.js text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf

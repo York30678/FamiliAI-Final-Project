@@ -1,0 +1,110 @@
+# FamiliAI
+
+陪獨居長者聊天的期末專題。家人可以設定熟悉的 AI 角色，長者自己選一張照片，聊照片裡的人與往事，並用說話的方式修正 AI 畫出的回憶場景。
+
+此版本延續 Group 4 的《FamiliAI — An AI Companion for Older Adults Living Alone》規劃，由 [morganho517/CV_report](https://github.com/morganho517/CV_report) 提供的專案 ZIP 修改而來。
+
+## 功能
+
+- 設定角色名稱、與長者的關係及說話習慣。使用聲音與肖像前，確認素材本人的同意。
+- 家人或長者上傳照片，由長者挑選想聊的一張。
+- Whisper 辨識語音，Gemini 根據可見線索提問。畫面提供大字字幕、打字備援、暫停、語速調整與清除對話。
+- 經長者確認的人物、事件和關係存為記憶圖譜，後續聊天能接續先前內容。照片房間保留各自的場景，換照片時可參考其他房間已確認的往事。
+- 依確認的細節生成 AI 場景圖。長者說明修正時，將目前的場景圖與修正指令一同傳給圖片模型，保留其他已確認細節。
+- IndexTTS2 合成熟悉的聲音，SadTalker 讓授權肖像隨語音動口。影音模型尚未安裝時，介面顯示目前狀態並提供文字回覆。
+- 刪除一張照片或其對話時，相關記憶也會移除。
+
+## 在 M5 Pro Mac 啟動
+
+請使用原生 Apple Silicon 終端機，先安裝 Git 與 [uv](https://docs.astral.sh/uv/getting-started/installation/)。取得原始碼後，進入專案資料夾執行以下指令。ZIP 解壓後也能使用，選配語音的安裝腳本會補下載固定版本的上游原始碼。
+
+~~~bash
+bash setup_macos.sh
+~~~
+
+將 .env 的 GEMINI_API_KEY 填入自己的 Gemini 金鑰，再執行 bash run.sh。瀏覽器開啟 http://127.0.0.1:5000。第一次畫圖會下載約 2.7 GB 的 Stable Diffusion 權重，Apple Silicon 會自動選擇 MPS。實際速度需要在你的 Mac 驗證。
+
+需要熟悉音色時，可先安裝 FFmpeg，再執行 bash setup_macos.sh --voice 安裝 IndexTTS2。這會額外下載語音模型。角色設定取得本人同意並上傳聲音樣本後，才會執行音色複製。上游 IndexTTS2 已支援 MPS，此專案已解除原本的 CUDA-only 檢查，MPS 實際推論仍待 Mac 驗證。
+
+聊天畫面可勾選「一般朗讀（裝置語音）」使用瀏覽器朗讀文字。它使用一般語音，熟悉音色由 IndexTTS2 提供。SadTalker 的對嘴動畫目前維持 CUDA 選配，Mac 可先使用靜態肖像。
+
+## 通用啟動方式
+
+安裝 [uv](https://docs.astral.sh/uv/getting-started/installation/) 與 Git。主程式使用 Python 3.12，uv 會協助管理 Python 和套件。
+
+~~~bash
+git clone --recurse-submodules <此專案的 repository URL>
+cd <專案資料夾>
+uv sync --extra speech --extra local-images
+~~~
+
+將 .env.example 複製為 .env，填入自己的 GEMINI_API_KEY。Windows PowerShell 可使用 Copy-Item .env.example .env，macOS 或 Linux 可使用 cp .env.example .env。
+
+~~~bash
+uv run --extra speech --extra local-images app.py
+~~~
+
+用瀏覽器開啟 [http://127.0.0.1:5000](http://127.0.0.1:5000)。建立長者資料、設定角色，再進入照片聊天上傳並選擇照片。麥克風需在 localhost 或 HTTPS 網址使用，並由瀏覽器授予錄音權限。
+
+Whisper 初次使用會下載模型。WHISPER_MODEL 可設為 tiny、small 或本機模型資料夾。小型模型能在 CPU 執行，辨識品質應使用實際長者錄音驗證。
+
+uv run 會依指定 extras 同步環境。需要錄音時，請保留 --extra speech。Linux 亦可用 bash setup_linux.sh 安裝，再用 bash run.sh 啟動。
+
+## 模型設定
+
+| 用途 | 原提案 | 目前設定 |
+| --- | --- | --- |
+| 語音辨識 | Whisper | faster-whisper 執行 Whisper，可在 CPU 運作 |
+| 對話與照片理解 | Gemini 2.5 Flash | Gemini 3.5 Flash Lite |
+| 場景生成與修改 | Gemini 3.1 Flash Image Preview | 本機 Stable Diffusion 1.5 Inpainting |
+| 熟悉聲音 | IndexTTS2 | 選配 MPS／CUDA 模型 |
+| 說話肖像 | SadTalker | 選配 GPU 模型 |
+
+2026-12-11 的實測中，Google 對新帳號的 Gemini 2.5 Flash 請求回傳 404，並建議 Gemini 3.5 Flash Lite。此版本已改用可連線的模型。若帳號具備原模型權限，可在 .env 將 GEMINI_CHAT_MODEL 設為 gemini-2.5-flash。圖片後端預設 IMAGE_BACKEND=local，圖片推論在本機執行。Gemini 的文字與照片理解仍用於聊天、英文場景提示和修改區域定位，受該帳號免費額度限制。
+
+本機模型每次以 512×512 生成一張圖。修圖會先定位需要修改的區域，將現有場景與遮罩交給模型，再只合成修改區域。遮罩外的原圖像素會保留，遮罩內的細節與定位準確度仍須由長者確認。定位不明時會提示重新說明。
+
+若日後選擇原規劃的圖片 API，可設定 IMAGE_BACKEND=gemini，再透過 GEMINI_IMAGE_MODEL 指定模型。
+
+IMAGE_BACKEND=gemini 時，Google 圖片模型需要帳號具備可用的配額與計費設定。配額不足時會顯示 429 提示，既有對話與修正仍會儲存。
+
+## GPU 影音環境
+
+IndexTTS2 與 SadTalker 使用各自的 Python 3.10 環境，和主程式隔離。Linux 上安裝 NVIDIA 驅動、FFmpeg 和 wget 後，可執行以下流程。它會下載較大的模型與 GPU 套件。
+
+~~~bash
+bash setup_linux.sh --gpu
+uv run --extra speech --extra local-images --extra gpu app.py
+~~~
+
+此安裝流程尚待 GPU 機器驗證。各模型的授權、硬體需求和上游安裝說明，請參考 [IndexTTS2](https://github.com/index-tts/index-tts) 與 [SadTalker](https://github.com/OpenTalker/SadTalker)。
+
+在長者設定中上傳取得本人同意的聲音與肖像後，才會用於影音生成。可用 .env 的 SADTALKER_PYTHON 指定既有模型環境。模型缺檔或環境未就緒時，系統仍可啟動並使用已設定好的其他功能。
+
+## 資料與程式
+
+- app.py 啟動 Flask 與前端。
+- routes/ 處理長者與角色設定、上傳、照片聊天及場景圖。
+- services/ 處理 Gemini、Whisper、本機圖片、IndexTTS2、SadTalker 和 JSON 儲存。
+- static/ 提供首頁、長者設定與同屏照片聊天。
+- runtime/data/ 儲存本機長者資料、聊天與記憶。可用 FAMILIAI_DATA_DIR 指定其他資料夾。
+- uploads/ 儲存照片、授權角色素材和生成媒體。
+- external/ 以固定版本的 Git submodule 引用影音模型原始碼。
+
+執行資料、上傳素材與 .env 均由 Git 忽略。原始 ZIP 的 data/ 保留在本機，新的系統從空白資料目錄啟動。JSON 儲存支援同一 Python 程序內的執行緒鎖與原子寫入，供本機單程序原型使用。
+
+照片和確認內容會傳給 Gemini，音訊在本機由 Whisper 辨識。使用本機圖片後端時，既有生成場景也會傳給 Gemini 定位修改區域，圖片推論在本機進行。使用者可在照片聊天室刪除對話與記憶，也可刪除完整長者資料。
+
+## 驗證
+
+~~~bash
+uv run --extra speech --extra local-images --group dev pytest -q
+~~~
+
+測試涵蓋角色同意與素材歸屬、同時寫入資料、照片切換與刪除後的記憶、圖譜識別字、既有場景圖作為編輯輸入，以及模型部分失敗時保留對話。測試中的模型替身只用於回歸檢查。
+
+2026-12-11 已通過 37 項回歸測試，並以桌機與 390px 手機寬度檢查介面、錄音清理、暫停、重播、裝置朗讀及 API 失敗提示。另已實測 Gemini 照片開場、文字聊天、確認記憶，以及 Whisper 音訊辨識與上傳 API。
+
+本機 Stable Diffusion 已在 Linux CPU 完成 512×512、20 步的場景生成與局部修改，將左側人物的素色上衣改成花上衣，並保留右側藍色衣物與背景。修圖約需 4 分 35 秒，這是目前雙核心 CPU 工作區的數據。Mac 的 MPS 效能仍須在實機量測。
+
+原規劃的 Gemini 圖片 API 在這把測試金鑰上回傳免費配額為 0 的 429，預設本機後端可繼續生成圖片。當前工作區沒有 Apple MPS 或 CUDA GPU，IndexTTS2、SadTalker 的實際推論、音色相似度與嘴型同步仍待對應機器驗證。MPS 選擇程式與 Safari MP4 錄音格式有回歸測試，實際 Safari 與 Mac 影音效果仍需實機確認。

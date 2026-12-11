@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="FamiliAI — 用熟悉的聲音與自己選的照片，陪獨居長者聊天">
+  <title>FamiliAI — 長者 AI 陪伴</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="stylesheet" href="/static/css/voice-chat.css">
+</head>
+<body>
+  <!-- Navigation -->
+  <nav class="navbar" id="navbar">
+    <div class="container">
+      <div class="nav-brand" onclick="App.navigate('home')">
+        <span class="logo-icon">🌿</span>
+        <span>FamiliAI</span>
+      </div>
+      <div class="text-scale-controls" aria-label="文字大小調整">
+        <button class="text-scale-btn" id="decreaseTextBtn" type="button" aria-label="縮小文字">A-</button>
+        <button class="text-scale-btn" id="increaseTextBtn" type="button" aria-label="放大文字">A+</button>
+      </div>
+      <button class="nav-toggle" id="navToggle" aria-label="選單">☰</button>
+      <ul class="nav-links" id="navLinks">
+        <li><a href="#home" data-page="home"><span class="nav-icon">🏠</span>首頁</a></li>
+        <li><a href="#elders" data-page="elders"><span class="nav-icon">👴</span>長者與角色設定</a></li>
+        <li><a href="#chat" data-page="chat"><span class="nav-icon">💬</span>照片聊天</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <!-- Main Content Area -->
+  <main id="app" class="container">
+    <!-- Pages will be rendered here by the SPA router -->
+  </main>
+
+  <!-- Modal Container -->
+  <div class="modal-overlay" id="modalOverlay">
+    <div class="modal" id="modalContent"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Loading Overlay -->
+  <div class="loading-overlay" id="loadingOverlay" style="display:none">
+    <div class="spinner"></div>
+    <p id="loadingText">處理中…</p>
+  </div>
+
+  <!-- Scripts -->
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/recorder.js"></script>
+  <script src="/static/js/pages/home.js"></script>
+  <script src="/static/js/pages/elders.js"></script>
+  <script src="/static/js/pages/chat.js"></script>
+  <script>
+    // Boot
+    document.addEventListener('DOMContentLoaded', () => App.init());
+  </script>
+</body>
+</html>

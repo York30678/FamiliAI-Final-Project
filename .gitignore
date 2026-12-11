@@ -1,0 +1,17 @@
+__pycache__/
+*.py[oc]
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+.venv/
+.env
+.env.*
+!.env.example
+runtime/
+uploads/
+data/
+external/*/.venv/
+external/*/checkpoints/
+external/*/gfpgan/weights/
+.DS_Store

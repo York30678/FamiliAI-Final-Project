@@ -1,0 +1,226 @@
+"""Photo-chat regressions using model doubles, without external API calls."""
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from app import create_app
+from routes import chat_routes, upload_routes
+from services import data_service, gemini_service, tts_service
+
+
+@pytest.fixture
+def chat_system(monkeypatch, tmp_path):
+    directory = tmp_path / "data"
+    uploads = tmp_path / "uploads"
+    photos = uploads / "photos"
+    generated = uploads / "generated"
+    photos.mkdir(parents=True)
+    generated.mkdir()
+    monkeypatch.setattr(data_service, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(data_service, "UPLOAD_DIR", str(uploads))
+    monkeypatch.setattr(data_service, "DATA_DIR", str(directory))
+    for attribute, filename in (("ELDERS_FILE", "elders.json"), ("CHATS_FILE", "chats.json"),
+                                ("CHAT_MEMORIES_FILE", "chat_memories.json")):
+        monkeypatch.setattr(data_service, attribute, str(directory / filename))
+    monkeypatch.setattr(chat_routes, "UPLOAD_DIR", uploads)
+    monkeypatch.setattr(chat_routes, "GENERATED_DIR", generated)
+    monkeypatch.setattr(upload_routes, "PHOTO_DIR", str(photos))
+    monkeypatch.setattr(gemini_service, "chat_with_elder", Mock(return_value="那天和誰一起去呢？"))
+    monkeypatch.setattr(gemini_service, "generate_photo_opening", Mock(return_value="您想先聊哪個細節？"))
+    monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(return_value={
+        "facts": {}, "confirmed_details": [], "scene_hypothesis": {},
+    }))
+    monkeypatch.setattr(gemini_service, "generate_iterative_memory_image", Mock(return_value=(
+        b"fake generated scene", {"operation": "edit", "scene_title": "海邊"},
+    )))
+    app = create_app()
+    app.config.update(TESTING=True)
+    elder = data_service.save_elder({"name": "測試長者"})
+    for filename in ("beach.png", "home.png"):
+        (photos / filename).write_bytes(b"fake original photo")
+        data_service.add_photo_to_elder(elder["id"], filename)
+    return SimpleNamespace(client=app.test_client(), elder_id=elder["id"],
+                           photos=photos, generated=generated)
+
+
+def _snapshot(elder_id, filename, person):
+    return data_service.save_chat_memory_snapshot(elder_id, {
+        "rolling_summary": f"{person}是長者的同學",
+        "facts": {"people": [person]}, "confirmed_details": [f"{person}穿藍色"],
+        "entities": [{"id": "person_1", "name": person, "type": "person"},
+                     {"id": "event_1", "name": "郊遊", "type": "event"}],
+        "relations": [{"source": "person_1", "target": "event_1", "relationship": "參加"}],
+        "scene_hypothesis": {"scene_description": "兩位同學在海邊"},
+    }, photo_filename=filename)
+
+
+def test_confirmed_memory_is_available_when_selecting_another_photo(chat_system):
+    system = chat_system
+    _snapshot(system.elder_id, "beach.png", "阿雲")
+    response = system.client.post("/api/chat/photo-opening", json={
+        "elder_id": system.elder_id, "photo_filename": "home.png",
+    })
+    assert response.status_code == 200
+    memory = gemini_service.generate_photo_opening.call_args.args[2]
+    assert memory["facts"]["people"] == ["阿雲"]
+    assert memory["confirmed_details"] == ["阿雲穿藍色"]
+
+
+def test_deleting_one_photo_removes_its_memory_and_retains_other_photo(chat_system):
+    system = chat_system
+    _snapshot(system.elder_id, "beach.png", "阿雲")
+    _snapshot(system.elder_id, "home.png", "阿珍")
+    data_service.save_chat_message(system.elder_id, "user", "阿珍也一起去", photo_filename="home.png")
+    response = system.client.delete(f"/api/upload/photo/home.png?elder_id={system.elder_id}")
+    assert response.status_code == 200
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "beach.png", "message": "接著聊那天",
+    })
+    assert response.status_code == 200
+    memory = gemini_service.chat_with_elder.call_args.kwargs["memory_state"]
+    assert memory["facts"]["people"] == ["阿雲"]
+    assert "阿珍" not in str(memory)
+    assert data_service.get_chat_history(system.elder_id, "home.png") == []
+    assert not (system.photos / "home.png").exists()
+
+
+def test_scene_correction_edits_existing_scene_from_same_photo(chat_system, monkeypatch):
+    system = chat_system
+    for filename, photo in (("home_scene.png", "home.png"), ("beach_scene.png", "beach.png")):
+        (system.generated / filename).write_bytes(b"prior scene")
+        data_service.save_chat_message(system.elder_id, "assistant", "AI 示意圖",
+                                      image_url=f"/uploads/generated/{filename}", photo_filename=photo)
+    state = {"facts": {"people": ["阿雲"]}, "confirmed_details": ["我穿花上衣", "阿雲穿藍色"],
+             "scene_hypothesis": {"scene_description": "兩位同學在海邊"}}
+    monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(return_value=state))
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "home.png", "message": "我穿花上衣",
+    })
+    assert response.status_code == 200
+    request = gemini_service.generate_iterative_memory_image.call_args.kwargs
+    assert request["current_image_path"] == str(system.generated / "home_scene.png")
+    assert request["correction"] == "我穿花上衣"
+    url = response.get_json()["image_url"]
+    assert (system.generated / Path(url).name).read_bytes() == b"fake generated scene"
+    assert response.get_json()["operation"] == "edit"
+
+
+@pytest.mark.parametrize("failed_step", ["memory", "image"])
+def test_partial_memory_or_image_failure_keeps_conversation(chat_system, monkeypatch, failed_step):
+    system = chat_system
+    if failed_step == "memory":
+        monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(side_effect=RuntimeError("test failure")))
+    else:
+        monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(return_value={
+            "facts": {}, "confirmed_details": ["我穿花上衣"],
+            "scene_hypothesis": {"scene_description": "海邊"},
+        }))
+        monkeypatch.setattr(gemini_service, "generate_iterative_memory_image", Mock(side_effect=RuntimeError("test failure")))
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "beach.png", "message": "我穿花上衣",
+    })
+    assert response.status_code == 200
+    assert response.get_json()["warnings"]
+    history = data_service.get_chat_history(system.elder_id, "beach.png")
+    assert [(entry["role"], entry["content"]) for entry in history] == [
+        ("user", "我穿花上衣"), ("assistant", "那天和誰一起去呢？"),
+    ]
+
+
+def test_missing_and_unowned_photo_are_rejected_without_model_calls(chat_system):
+    system = chat_system
+    for photo in ("unknown.png", "../../private.png"):
+        response = system.client.post("/api/chat", json={
+            "elder_id": system.elder_id, "photo_filename": photo, "message": "聊聊",
+        })
+        assert response.status_code == 404
+    response = system.client.post("/api/chat", json={"elder_id": system.elder_id, "message": "聊聊"})
+    assert response.status_code == 400
+    gemini_service.chat_with_elder.assert_not_called()
+
+
+def test_non_object_json_is_rejected_with_client_error(chat_system):
+    for payload in ([1], "profile", 12, True):
+        response = chat_system.client.post("/api/chat", json=payload)
+        assert response.status_code == 400
+
+
+def test_aggregated_graph_disambiguates_photo_local_entity_ids(chat_system):
+    system = chat_system
+    _snapshot(system.elder_id, "beach.png", "阿雲")
+    _snapshot(system.elder_id, "home.png", "阿珍")
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "home.png", "message": "接著聊",
+    })
+    assert response.status_code == 200
+    memory = gemini_service.chat_with_elder.call_args.kwargs["memory_state"]
+    identifiers = [entity["id"] for entity in memory["entities"]]
+    assert len(set(identifiers)) == len(identifiers)
+    for relation in memory["relations"]:
+        assert relation["source"] in identifiers and relation["target"] in identifiers
+
+
+
+def test_aggregated_graph_omits_dangling_relations(chat_system):
+    system = chat_system
+    data_service.save_chat_memory_snapshot(system.elder_id, {
+        "facts": {}, "entities": [{"id": "person_1", "name": "阿雲", "type": "person"}],
+        "relations": [{"source": "person_1", "target": "missing_event", "relationship": "參加"}],
+    }, photo_filename="beach.png")
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "home.png", "message": "接著聊",
+    })
+    assert response.status_code == 200
+    memory = gemini_service.chat_with_elder.call_args.kwargs["memory_state"]
+    identifiers = {entity["id"] for entity in memory["entities"]}
+    assert all(relation["source"] in identifiers and relation["target"] in identifiers
+               for relation in memory["relations"])
+
+def test_media_failure_preserves_model_reply(chat_system, monkeypatch):
+    system = chat_system
+    voice_folder = Path(data_service.UPLOAD_DIR) / "voice_samples"
+    voice_folder.mkdir()
+    sample = voice_folder / f"{system.elder_id}_assistant_sample.wav"
+    sample.write_bytes(b"voice sample")
+    data_service.update_assistant_config(system.elder_id, {
+        "consent_granted": True, "voice_sample_audio": f"/uploads/voice_samples/{sample.name}",
+    })
+    monkeypatch.setattr(tts_service, "generate_voice", Mock(side_effect=RuntimeError("media unavailable")))
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "beach.png", "message": "聊聊",
+    })
+    assert response.status_code == 200
+    history = data_service.get_chat_history(system.elder_id, "beach.png")
+    assert [(entry["role"], entry["content"]) for entry in history] == [
+        ("user", "聊聊"), ("assistant", "那天和誰一起去呢？"),
+    ]
+
+
+def test_retrying_failed_scene_edit_does_not_duplicate_user_correction(chat_system, monkeypatch):
+    system = chat_system
+    data_service.save_chat_message(system.elder_id, "assistant", "您想修改哪個細節？", photo_filename="beach.png")
+    monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(side_effect=RuntimeError("temporary failure")))
+    payload = {"elder_id": system.elder_id, "photo_filename": "beach.png", "correction": "我穿花上衣"}
+    for _ in range(2):
+        response = system.client.post("/api/chat/image", json=payload)
+        assert response.status_code == 503
+    history = data_service.get_chat_history(system.elder_id, "beach.png")
+    assert [message["content"] for message in history if message["role"] == "user"] == ["我穿花上衣"]
+
+
+def test_safari_mp4_recording_upload_is_accepted(chat_system, monkeypatch, tmp_path):
+    import io
+    from services import stt_service
+    monkeypatch.setattr(upload_routes, "AUDIO_DIR", str(tmp_path / "audio"))
+    transcribe = Mock(return_value="這是我和同學在海邊")
+    monkeypatch.setattr(stt_service, "transcribe_audio", transcribe)
+    response = chat_system.client.post("/api/upload/voice", data={
+        "file": (io.BytesIO(b"mp4 recording"), "voice.mp4", "audio/mp4"),
+    })
+    assert response.status_code == 200
+    assert response.get_json()["text"] == "這是我和同學在海邊"
+    transcribe.assert_called_once()
+    assert list((tmp_path / "audio").iterdir()) == []

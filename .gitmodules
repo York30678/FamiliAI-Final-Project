@@ -1,0 +1,6 @@
+[submodule "external/index-tts"]
+	path = external/index-tts
+	url = https://github.com/index-tts/index-tts.git
+[submodule "external/SadTalker"]
+	path = external/SadTalker
+	url = https://github.com/OpenTalker/SadTalker.git
