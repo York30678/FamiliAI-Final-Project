@@ -42,7 +42,12 @@ def _load_sadtalker_modules():
 
 class SadTalkerRuntime:
     def __init__(self):
-        device = "cuda"
+        import torch
+        requested = os.getenv("SADTALKER_DEVICE", "auto")
+        device = ("cuda" if torch.cuda.is_available() else "cpu") if requested == "auto" else requested
+        if device not in ("cpu", "cuda"):
+            raise ValueError("SADTALKER_DEVICE must be auto, cpu or cuda")
+        self.device = device
         modules = _load_sadtalker_modules()
         self.get_data = modules["get_data"]
         self.get_facerender_data = modules["get_facerender_data"]
@@ -77,7 +82,7 @@ class SadTalkerRuntime:
         if first_coeff_path is None:
             raise RuntimeError("failed to extract source coeff")
 
-        batch = self.get_data(first_coeff_path, driven_audio, "cuda", None, still=still)
+        batch = self.get_data(first_coeff_path, driven_audio, self.device, None, still=still)
         coeff_path = self.audio_to_coeff.generate(batch, result_root, pose_style, None)
 
         data = self.get_facerender_data(

@@ -34,13 +34,17 @@ def _create_tts():
     cfg_path = "checkpoints/config.yaml"
     model_dir = "checkpoints"
 
-    has_gpu = _has_cuda()
+    requested = os.getenv("TTS_DEVICE", "auto").lower()
+    if requested not in ("auto", "cpu", "cuda", "mps"):
+        raise ValueError("TTS_DEVICE must be auto, cpu, cuda or mps")
+    has_gpu = _has_cuda() and requested in ("auto", "cuda")
 
     return IndexTTS2(
         cfg_path=cfg_path,
         model_dir=model_dir,
+        device=None if requested == "auto" else requested,
         use_fp16=has_gpu,
-        use_cuda_kernel=has_gpu,
+        use_cuda_kernel=has_gpu and os.getenv("TTS_CUDA_KERNEL", "0") == "1",
         use_deepspeed=False
     )
 

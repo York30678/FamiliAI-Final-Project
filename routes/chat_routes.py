@@ -1,6 +1,7 @@
 """FamiliAI photo conversations and iterative scene editing."""
 
 import os
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -84,8 +85,17 @@ def _update_memory(elder, filename):
     fields = ("rolling_summary", "facts", "confirmed_details", "pending_conflicts",
               "entities", "relations", "open_questions", "scene_hypothesis", "confidence")
     state = {key: summarized[key] for key in fields if key in summarized}
+    state["source_message_id"] = _last_conversation_id(history)
     state["delta"] = gemini_service.diff_memory_state(previous, state)
     return data_service.save_chat_memory_snapshot(elder["id"], state, photo_filename=filename)
+
+
+def _last_conversation_id(history):
+    for message in reversed(history):
+        is_scene = message.get("role") == "assistant" and message.get("image_url", "").startswith("/uploads/generated/")
+        if not is_scene:
+            return message["id"]
+    return None
 
 
 def _latest_scene(elder_id, filename):
@@ -137,11 +147,7 @@ def _ai_error(error, operation):
     return f"{operation}暫時失敗，請檢查模型設定與網路後重試。"
 
 
-def _draw_scene(elder_id, filename, snapshot, correction=None):
-    image_data, info = gemini_service.generate_iterative_memory_image(
-        snapshot, snapshot.get("delta"), current_image_path=_latest_scene(elder_id, filename),
-        correction=correction,
-    )
+def _save_scene(elder_id, filename, image_data, info):
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
     name = f"scene_{uuid.uuid4().hex}.png"
     (GENERATED_DIR / name).write_bytes(image_data)
@@ -152,6 +158,51 @@ def _draw_scene(elder_id, filename, snapshot, correction=None):
     )
     return {"image_url": url, "scene_info": info, "image_message": message,
             "operation": info.get("operation")}
+
+
+def _draw_scene(elder_id, filename, snapshot, correction=None):
+    image_data, info = gemini_service.generate_iterative_memory_image(
+        snapshot, snapshot.get("delta"), current_image_path=_latest_scene(elder_id, filename),
+        correction=correction,
+    )
+    return _save_scene(elder_id, filename, image_data, info)
+
+
+def _deferred_scene(elder_id, filename, snapshot, correction=None):
+    """Release the profile during inference, then commit only a current result."""
+    GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+    history = data_service.get_chat_history(elder_id, photo_filename=filename)
+    source_message_id = _last_conversation_id(history)
+    if snapshot.get("source_message_id", source_message_id) != source_message_id:
+        return {"status": "superseded"}
+    current_scene = _latest_scene(elder_id, filename)
+    scene_copy = None
+    if current_scene:
+        with tempfile.NamedTemporaryFile(dir=GENERATED_DIR, suffix=".png", delete=False) as copied:
+            copied.write(Path(current_scene).read_bytes())
+            scene_copy = copied.name
+    g.chat_lock.release()
+    try:
+        image_data, info = gemini_service.generate_iterative_memory_image(
+            snapshot, snapshot.get("delta"), current_image_path=scene_copy, correction=correction,
+        )
+    finally:
+        try:
+            if scene_copy:
+                Path(scene_copy).unlink(missing_ok=True)
+        finally:
+            g.chat_lock.acquire()
+    latest = data_service.get_latest_chat_memory(elder_id, photo_filename=filename)
+    current_history = data_service.get_chat_history(elder_id, photo_filename=filename)
+    valid = (
+        data_service.get_elder(elder_id)
+        and data_service.owns_photo(elder_id, filename)
+        and latest and latest["id"] == snapshot["id"]
+        and _last_conversation_id(current_history) == source_message_id
+    )
+    if not valid:
+        return {"status": "superseded"}
+    return {"status": "ready", **_save_scene(elder_id, filename, image_data, info)}
 
 
 @chat_bp.route("/api/chat/init", methods=["POST"])
@@ -206,7 +257,14 @@ def chat():
         return jsonify(error="AI 回覆失敗，請檢查金鑰、模型設定或網路後重試。"), 503
     data_service.save_chat_message(elder_id, "user", text, photo_filename=filename)
     message = _save_reply(elder_id, reply, filename, enabled=payload.get("tts_enabled", True))
-    result = {"reply": reply, "message": message, "warnings": []}
+    warnings = []
+    config = data_service.get_assistant_config(elder_id)
+    if payload.get("tts_enabled", True) and config.get("voice_sample_audio_path"):
+        if not message.get("audio_url"):
+            warnings.append("熟悉聲音未產生，請檢查 IndexTTS2 環境與聲音樣本。")
+        if config.get("avatar_image_path") and not message.get("video_url"):
+            warnings.append("說話肖像未產生，請檢查 SadTalker 環境；回覆文字已保留。")
+    result = {"reply": reply, "message": message, "warnings": warnings}
     try:
         snapshot = _update_memory(g.elder, filename)
         result["memory_snapshot"] = snapshot
@@ -217,6 +275,9 @@ def chat():
     scene = snapshot.get("scene_hypothesis") or {}
     changed = snapshot.get("delta", {}).get("changed_facts")
     if scene.get("scene_description") and snapshot.get("confirmed_details") and changed:
+        if payload.get("defer_image") is True:
+            result["image_pending"] = True
+            return jsonify(result)
         try:
             result.update(_draw_scene(elder_id, filename, snapshot, text))
         except Exception as error:
@@ -234,6 +295,18 @@ def generate_image():
     if correction and not isinstance(correction, str):
         return jsonify(error="修正內容需為文字"), 400
     elder_id, filename = g.elder["id"], g.photo_filename
+    requested_snapshot = payload.get("snapshot_id")
+    if requested_snapshot:
+        if correction:
+            return jsonify(error="請先送出聊天修正，再更新場景。"), 400
+        snapshot = data_service.get_latest_chat_memory(elder_id, photo_filename=filename)
+        if not snapshot or snapshot["id"] != requested_snapshot:
+            return jsonify(status="superseded")
+        try:
+            return jsonify(_deferred_scene(elder_id, filename, snapshot))
+        except Exception as error:
+            current_app.logger.exception("Deferred scene update failed")
+            return jsonify(error=_ai_error(error, "場景更新") + "對話已儲存。"), 503
     history = data_service.get_chat_history(elder_id, photo_filename=filename)
     if not history:
         return jsonify(error="請先聊聊照片中的人物、地點或活動"), 400
@@ -245,6 +318,8 @@ def generate_image():
         snapshot = _update_memory(g.elder, filename)
         if not snapshot.get("confirmed_details"):
             return jsonify(error="請先說說您確認的畫面細節"), 400
+        if payload.get("defer_image") is True:
+            return jsonify(image_pending=True, memory_snapshot=snapshot)
         result = _draw_scene(elder_id, filename, snapshot, correction)
     except ValueError as error:
         return jsonify(error=str(error)), 400

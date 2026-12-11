@@ -9,11 +9,14 @@ import json
 import time
 import urllib.request
 import urllib.error
+import tempfile
+from functools import lru_cache
+from PIL import Image, ImageOps
 
 SADTALKER_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "external", "SadTalker")
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
 GENERATED_DIR = os.path.join(UPLOAD_DIR, "generated")
-SADTALKER_BATCH_SIZE = os.environ.get("SADTALKER_BATCH_SIZE", "16")
+SADTALKER_BATCH_SIZE = os.environ.get("SADTALKER_BATCH_SIZE", "2")
 SADTALKER_SERVER_PORT = int(os.environ.get("SADTALKER_SERVER_PORT", "8899"))
 SADTALKER_SERVER_SCRIPT = os.path.join(os.path.dirname(__file__), "sadtalker_server.py")
 _SADTALKER_SERVER_PROCESS: subprocess.Popen | None = None
@@ -148,132 +151,76 @@ _HAS_GPU = _check_gpu()
 _SYSTEM = platform.system()
 
 if not _HAS_GPU:
-    print(f"[Video Service] ⚠️ 未偵測到 CUDA GPU，影片生成將跳過（系統：{_SYSTEM}）")
+    print(f"[Video Service] 使用 CPU 說話肖像路徑（系統：{_SYSTEM}），模型仍需安裝。")
 else:
     print(f"[Video Service] ✅ GPU 環境就緒（系統：{_SYSTEM}）")
 
 
 def _find_python() -> str:
-    """自動找到適合的 Python 路徑，優先使用目前啟動服務的同一個環境"""
-    env_python = os.environ.get("SADTALKER_PYTHON")
-    if env_python and os.path.exists(env_python):
-        return env_python
-
-    # 若有指定 conda env 名稱，優先使用該環境
-    conda_env_name = os.environ.get("SADTALKER_CONDA_ENV")
-    if conda_env_name:
-        conda_named_candidates = [
-            os.path.expanduser(f"~/.conda/envs/{conda_env_name}/bin/python"),
-            f"/opt/miniconda3/envs/{conda_env_name}/bin/python",
-            f"/opt/conda/envs/{conda_env_name}/bin/python",
-        ]
-        for path in conda_named_candidates:
-            if os.path.exists(path):
-                return path
-
-    # 如果當前 shell 在 conda 環境中，優先沿用該環境的 python
-    conda_prefix = os.environ.get("CONDA_PREFIX")
-    if conda_prefix:
-        conda_python = os.path.join(
-            conda_prefix,
-            "Scripts" if platform.system() == "Windows" else "bin",
-            "python.exe" if platform.system() == "Windows" else "python",
-        )
-        if os.path.exists(conda_python):
-            return conda_python
-
-    sadtalker_local_venv = os.path.join(
-        SADTALKER_DIR,
-        ".venv",
-        "Scripts" if platform.system() == "Windows" else "bin",
-        "python.exe" if platform.system() == "Windows" else "python",
-    )
-    if os.path.exists(sadtalker_local_venv):
-        return sadtalker_local_venv
-
-    if os.path.exists(sys.executable):
-        return sys.executable
-
-    project_root = os.path.dirname(os.path.dirname(__file__))
-    venv_python = os.path.join(project_root, ".venv", "bin", "python")
-    if os.path.exists(venv_python):
-        return venv_python
-
-    candidates = [
-        # 備用：常見 conda 路徑
-        os.path.expanduser("~/.conda/envs/bestai/bin/python"),
-        "/opt/miniconda3/envs/bestai/bin/python",
-        "/opt/conda/envs/bestai/bin/python",
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-
-    # 最後回退
+    if os.getenv("SADTALKER_PYTHON"):
+        return os.environ["SADTALKER_PYTHON"]
+    named_env = os.getenv("SADTALKER_CONDA_ENV")
+    if named_env:
+        for prefix in ("~/.conda/envs", "/opt/miniconda3/envs", "/opt/conda/envs"):
+            candidate = os.path.expanduser(os.path.join(prefix, named_env, "bin", "python"))
+            if os.path.isfile(candidate):
+                return candidate
+    executable = os.path.join("Scripts", "python.exe") if platform.system() == "Windows" else os.path.join("bin", "python")
+    local_python = os.path.join(SADTALKER_DIR, ".venv", executable)
+    if os.path.isfile(local_python):
+        return local_python
+    if os.getenv("CONDA_PREFIX"):
+        candidate = os.path.join(os.environ["CONDA_PREFIX"], executable)
+        if os.path.isfile(candidate):
+            return candidate
     return sys.executable
 
 
-def _python_has_sadtalker_deps(python_path: str) -> tuple[bool, str]:
+@lru_cache(maxsize=8)
+def _python_has_sadtalker_deps(python_path: str) -> tuple[bool, str, bool]:
+    probe = (
+        "import json, cv2, torch, basicsr, facexlib, safetensors, scipy, librosa; "
+        "from PIL import Image; "
+        "assert hasattr(Image, 'ANTIALIAS'), 'SadTalker requires Pillow<10'; "
+        "print(json.dumps({'cuda': torch.cuda.is_available()}))"
+    )
     try:
         check = subprocess.run(
-            [python_path, "-c", "import cv2, torch; print('ok')"],
-            capture_output=True,
-            text=True,
+            [python_path, "-c", probe], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=30,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
-    except Exception as e:
-        return False, f"無法檢查依賴：{e}"
-
-    if check.returncode == 0:
-        return True, ""
-
-    reason = (check.stderr or check.stdout or "unknown error").strip()
-    return False, reason
+        if check.returncode == 0:
+            capabilities = json.loads(check.stdout.strip().splitlines()[-1])
+            return True, "", capabilities["cuda"]
+        return False, (check.stderr or check.stdout or "unknown error").strip(), False
+    except Exception as error:
+        return False, f"無法檢查依賴：{error}", False
 
 
-def _iter_python_fallback_candidates(preferred_env_name: str | None = None) -> list[str]:
-    candidates: list[str] = []
-
-    def _add(path: str | None):
-        if not path:
-            return
-        if path not in candidates:
-            candidates.append(path)
-
-    if preferred_env_name:
-        _add(os.path.expanduser(f"~/.conda/envs/{preferred_env_name}/bin/python"))
-        _add(f"/opt/miniconda3/envs/{preferred_env_name}/bin/python")
-        _add(f"/opt/conda/envs/{preferred_env_name}/bin/python")
-
-    # 常見可用環境優先
-    for env_name in ("bestai", "geneface_py310", "torch"):
-        _add(os.path.expanduser(f"~/.conda/envs/{env_name}/bin/python"))
-        _add(f"/opt/miniconda3/envs/{env_name}/bin/python")
-        _add(f"/opt/conda/envs/{env_name}/bin/python")
-
-    _add(shutil.which("python3"))
-    _add(shutil.which("python"))
-    _add(sys.executable)
-
-    return [path for path in candidates if os.path.exists(path)]
-
-
-def _select_python_with_sadtalker_deps(initial_python: str) -> tuple[str | None, str]:
-    deps_ok, reason = _python_has_sadtalker_deps(initial_python)
-    if deps_ok:
-        return initial_python, ""
-
-    preferred_env_name = os.environ.get("SADTALKER_CONDA_ENV") or os.environ.get("CONDA_DEFAULT_ENV")
-    tried = [initial_python]
-    for candidate in _iter_python_fallback_candidates(preferred_env_name=preferred_env_name):
-        if candidate == initial_python:
-            continue
-        ok, _ = _python_has_sadtalker_deps(candidate)
-        tried.append(candidate)
-        if ok:
-            return candidate, ""
-
-    tried_text = ", ".join(tried)
-    return None, f"initial_error={reason}; tried={tried_text}"
+def get_status() -> dict:
+    requested = os.getenv("SADTALKER_DEVICE", "auto").lower()
+    if requested not in ("auto", "cpu", "cuda"):
+        return {"available": False, "device": requested, "reason": "SADTALKER_DEVICE 請設為 auto、cpu 或 cuda。"}
+    required = [
+        "inference.py",
+        "checkpoints/SadTalker_V0.0.2_256.safetensors",
+        "checkpoints/mapping_00229-model.pth.tar",
+        "gfpgan/weights/alignment_WFLW_4HG.pth",
+        "gfpgan/weights/detection_Resnet50_Final.pth",
+    ]
+    missing = [name for name in required if not os.path.isfile(os.path.join(SADTALKER_DIR, name))]
+    if missing:
+        return {"available": False, "device": requested, "reason": "SadTalker 原始碼或模型尚未安裝。"}
+    if not shutil.which("ffmpeg"):
+        return {"available": False, "device": requested, "reason": "SadTalker 需要 FFmpeg，請先安裝。"}
+    python_path = _find_python()
+    ready, reason, cuda_available = _python_has_sadtalker_deps(python_path)
+    device = ("cuda" if cuda_available else "cpu") if requested == "auto" else requested
+    if device == "cuda" and not cuda_available:
+        ready, reason = False, "此 SadTalker 環境無法使用 CUDA，可將 SADTALKER_DEVICE 設為 cpu。"
+    return {"available": ready, "device": device, "python": python_path,
+            "reason": "" if ready else "SadTalker 的獨立 Python 環境未就緒：" + reason[-300:]}
 
 
 def generate_video(
@@ -282,96 +229,60 @@ def generate_video(
     use_persistent: bool | None = None,
     avatar_image_path: str | None = None,
 ) -> str | None:
-    """Generate talking head video using SadTalker based on provided audio."""
-    if not _HAS_GPU:
-        print("[Video Service] 跳過影片生成（需要 CUDA GPU）")
+    """Generate a talking portrait using a configured CUDA or CPU runtime."""
+    status = get_status()
+    if not status["available"]:
+        print(f"[Video Service] {status['reason']}")
         return None
-
+    actual_audio = audio_path
+    if audio_path.startswith("/uploads/"):
+        actual_audio = os.path.join(os.path.dirname(UPLOAD_DIR), audio_path.lstrip("/"))
+    if not os.path.isfile(actual_audio) or not avatar_image_path or not os.path.isfile(avatar_image_path):
+        return None
     os.makedirs(GENERATED_DIR, exist_ok=True)
-
-    # We must resolve the audio_path to an absolute path for SadTalker
-    # audio_path from tts_service is usually in the form of "/uploads/generated/voice_xxx.wav"
-    # We need to map it to the physical file system path if it starts with /uploads
-    actual_audio_path = audio_path
-    if audio_path.startswith("/uploads"):
-        actual_audio_path = os.path.join(os.path.dirname(UPLOAD_DIR), audio_path.lstrip("/"))
-
-    if not os.path.exists(actual_audio_path):
-        print(f"[Video Service] Audio file not found: {actual_audio_path}")
-        return None
-
-    selected_avatar_image = avatar_image_path
-    if not selected_avatar_image or not os.path.isfile(selected_avatar_image):
-        return None
-
-    python_path = _find_python()
-    selected_python, deps_reason = _select_python_with_sadtalker_deps(python_path)
-    if not selected_python:
-        print(f"[Video Service] SadTalker Python: {python_path}")
-        print(f"[Video Service] 缺少 SadTalker 依賴（至少需 cv2/torch）：{deps_reason}")
-        return None
-    if selected_python != python_path:
-        print(f"[Video Service] SadTalker Python fallback: {python_path} -> {selected_python}")
-    python_path = selected_python
-
-    print(f"[Video Service] SadTalker Python: {python_path}")
-    selected_batch_size = _resolve_batch_size(batch_size)
-    selected_batch_int = int(selected_batch_size)
-
-    final_video_name = f"video_{uuid.uuid4().hex[:8]}.mp4"
-    final_video_path = os.path.join(GENERATED_DIR, final_video_name)
-
+    name = f"video_{uuid.uuid4().hex[:8]}.mp4"
+    output = os.path.join(GENERATED_DIR, name)
     env = os.environ.copy()
-
-    if _use_persistent_mode(use_persistent):
-        ready, reason = _ensure_sadtalker_server(python_path, env)
-        if ready:
-            print(f"[Video Service] Using persistent SadTalker server (port={SADTALKER_SERVER_PORT})")
-            ok, err = _generate_via_sadtalker_server(
-                audio_path=actual_audio_path,
-                source_image=selected_avatar_image,
-                output_path=final_video_path,
-                batch_size=selected_batch_int,
-            )
-            if ok:
-                print(f"[Video Service] Successfully saved talking head video at {final_video_path}")
-                return f"/uploads/generated/{final_video_name}"
-            print(f"[Video Service] Persistent server failed, fallback to subprocess ({err})")
-        else:
-            print(f"[Video Service] Persistent server unavailable, fallback to subprocess ({reason})")
-
-    temp_result_dir = os.path.join(GENERATED_DIR, f"sadtalker_temp_{uuid.uuid4().hex[:8]}")
-
-    cmd = [
-        python_path,
-        "inference.py",
-        "--driven_audio", actual_audio_path,
-        "--source_image", selected_avatar_image,
-        "--result_dir", temp_result_dir,
-        "--still",
-        "--preprocess", "crop",
-        "--batch_size", selected_batch_size,
-    ]
-
-
+    env["SADTALKER_DEVICE"] = status["device"]
+    env["PYTHONIOENCODING"] = "utf-8"
+    selected_batch = _resolve_batch_size(batch_size)
     try:
-        print(f"[Video Service] Generating video for {actual_audio_path}...")
-        res = subprocess.run(cmd, cwd=SADTALKER_DIR, env=env, capture_output=True, text=True)
-        if res.returncode != 0:
-            print(f"[Video Service] SadTalker Subprocess failed:\n{res.stderr}")
-            return None
-
-        # Find the generated video file in the result_dir
-        videos = glob.glob(os.path.join(temp_result_dir, "*.mp4"))
-        if not videos:
-            print("[Video Service] SadTalker completed but no MP4 found.")
-            return None
-
-        shutil.move(videos[0], final_video_path)
-        shutil.rmtree(temp_result_dir, ignore_errors=True)
-
-        print(f"[Video Service] Successfully saved talking head video at {final_video_path}")
-        return f"/uploads/generated/{final_video_name}"
-    except Exception as e:
-        print(f"[Video Service] Execution Error: {e}")
+        with tempfile.TemporaryDirectory(prefix="portrait_", dir=GENERATED_DIR) as work:
+            portrait = os.path.join(work, "portrait.png")
+            # Upstream SadTalker recognizes JPEG/PNG input. Normalize WEBP and EXIF rotation too.
+            with Image.open(avatar_image_path) as image:
+                ImageOps.exif_transpose(image).convert("RGB").save(portrait)
+            if _use_persistent_mode(use_persistent):
+                ready, reason = _ensure_sadtalker_server(status["python"], env)
+                if ready:
+                    ok, reason = _generate_via_sadtalker_server(
+                        actual_audio, portrait, output, int(selected_batch),
+                    )
+                    if ok:
+                        return f"/uploads/generated/{name}"
+                print(f"[Video Service] Persistent runtime unavailable, using subprocess ({reason})")
+            results = os.path.join(work, "results")
+            cmd = [
+                status["python"], "inference.py",
+                "--driven_audio", actual_audio, "--source_image", portrait,
+                "--result_dir", results, "--still", "--preprocess", "crop",
+                "--batch_size", selected_batch,
+            ]
+            if status["device"] == "cpu":
+                cmd.append("--cpu")
+            result = subprocess.run(
+                cmd, cwd=SADTALKER_DIR, env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=900,
+            )
+            if result.returncode != 0:
+                print(f"[Video Service] SadTalker failed: {result.stderr[-2000:]}")
+                return None
+            videos = glob.glob(os.path.join(results, "*.mp4"))
+            if not videos:
+                print("[Video Service] SadTalker returned no video.")
+                return None
+            shutil.move(videos[0], output)
+            return f"/uploads/generated/{name}"
+    except Exception as error:
+        print(f"[Video Service] {error}")
         return None

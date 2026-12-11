@@ -224,3 +224,113 @@ def test_safari_mp4_recording_upload_is_accepted(chat_system, monkeypatch, tmp_p
     assert response.get_json()["text"] == "這是我和同學在海邊"
     transcribe.assert_called_once()
     assert list((tmp_path / "audio").iterdir()) == []
+
+
+def test_deferred_chat_returns_reply_before_rendering_scene(chat_system, monkeypatch):
+    system = chat_system
+    monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(return_value={
+        "confirmed_details": ["我穿花上衣"],
+        "scene_hypothesis": {"scene_description": "兩位同學在海邊"},
+    }))
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "beach.png",
+        "message": "我穿花上衣", "defer_image": True,
+    })
+    result = response.get_json()
+    assert response.status_code == 200 and result["image_pending"] is True
+    assert result["message"]["content"]
+    gemini_service.generate_iterative_memory_image.assert_not_called()
+    rendered = system.client.post("/api/chat/image", json={
+        "elder_id": system.elder_id, "photo_filename": "beach.png",
+        "snapshot_id": result["memory_snapshot"]["id"],
+    })
+    assert rendered.get_json()["status"] == "ready"
+    assert rendered.get_json()["image_url"]
+
+
+@pytest.mark.parametrize("change", ["new_turn", "delete_photo", "delete_profile", "clear_history"])
+def test_inflight_scene_releases_profile_and_discards_stale_results(chat_system, monkeypatch, change):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    system = chat_system
+    data_service.save_chat_message(system.elder_id, "user", "海邊", photo_filename="beach.png")
+    snapshot = _snapshot(system.elder_id, "beach.png", "阿雲")
+    started, release = Event(), Event()
+
+    def render(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return b"stale image", {"operation": "generate"}
+
+    monkeypatch.setattr(gemini_service, "generate_iterative_memory_image", render)
+    app = system.client.application
+
+    def request_image():
+        with app.test_client() as client:
+            return client.post("/api/chat/image", json={
+                "elder_id": system.elder_id, "photo_filename": "beach.png",
+                "snapshot_id": snapshot["id"],
+            })
+
+    def change_state():
+        with app.test_client() as client:
+            if change == "new_turn":
+                return client.post("/api/chat", json={
+                    "elder_id": system.elder_id, "photo_filename": "beach.png",
+                    "message": "再聊另一個細節", "defer_image": True,
+                })
+            if change == "delete_photo":
+                return client.delete(f"/api/upload/photo/beach.png?elder_id={system.elder_id}")
+            if change == "delete_profile":
+                return client.delete(f"/api/elders/{system.elder_id}")
+            return client.delete(f"/api/chat/history/{system.elder_id}?scope=all")
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        image = workers.submit(request_image)
+        try:
+            assert started.wait(2)
+            changed = workers.submit(change_state).result(timeout=2)
+            assert changed.status_code == 200
+        finally:
+            release.set()
+        result = image.result(timeout=2)
+    assert result.get_json()["status"] == "superseded"
+    assert list(system.generated.glob("scene_*.png")) == []
+
+
+def test_full_media_response_and_deferred_scene_through_chat_api(chat_system, monkeypatch):
+    from PIL import Image
+    from services import video_service
+    system = chat_system
+    uploads = Path(data_service.UPLOAD_DIR)
+    (uploads / "voice_samples").mkdir()
+    (uploads / "avatars").mkdir()
+    voice = uploads / "voice_samples" / f"{system.elder_id}_voice.wav"
+    avatar = uploads / "avatars" / f"{system.elder_id}_portrait.png"
+    voice.write_bytes(b"consented sample")
+    Image.new("RGB", (16, 16), "white").save(avatar)
+    data_service.update_assistant_config(system.elder_id, {
+        "consent_granted": True,
+        "voice_sample_audio": f"/uploads/voice_samples/{voice.name}",
+        "avatar_image": f"/uploads/avatars/{avatar.name}",
+    })
+    monkeypatch.setattr(tts_service, "generate_voice", Mock(return_value="/uploads/generated/reply.wav"))
+    monkeypatch.setattr(video_service, "generate_video", Mock(return_value="/uploads/generated/reply.mp4"))
+    monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(return_value={
+        "confirmed_details": ["花上衣"],
+        "scene_hypothesis": {"scene_description": "海邊"},
+    }))
+    response = system.client.post("/api/chat", json={
+        "elder_id": system.elder_id, "photo_filename": "beach.png",
+        "message": "我穿花上衣", "defer_image": True,
+    }).get_json()
+    assert response["message"]["audio_url"].endswith(".wav")
+    assert response["message"]["video_url"].endswith(".mp4")
+    assert response["image_pending"] is True
+    assert response["warnings"] == []
+    image = system.client.post("/api/chat/image", json={
+        "elder_id": system.elder_id, "photo_filename": "beach.png",
+        "snapshot_id": response["memory_snapshot"]["id"],
+    })
+    assert image.status_code == 200
+    assert image.get_json()["status"] == "ready"

@@ -8,6 +8,7 @@ import time
 import urllib.request
 import urllib.error
 import mimetypes
+import shutil
 
 INDEX_TTS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "external", "index-tts")
 WRAPPER_SCRIPT = os.path.join(os.path.dirname(__file__), "tts_wrapper.py")
@@ -240,7 +241,7 @@ _TTS_SERVER_PROCESS: subprocess.Popen | None = None
 _TTS_SERVER_PORT = int(os.environ.get("TTS_SERVER_PORT", "8797"))
 
 if not _HAS_GPU:
-    print(f"[TTS Service] ⚠️ 未偵測到 CUDA 或 Apple MPS，語音生成將跳過（系統：{_SYSTEM}）")
+    print(f"[TTS Service] 可使用 CPU 聲音推論路徑（系統：{_SYSTEM}），模型仍需安裝。")
 else:
     print(f"[TTS Service] ✅ GPU 環境就緒（系統：{_SYSTEM}）")
 
@@ -318,6 +319,27 @@ def _check_tts_runtime_ready() -> tuple[bool, str]:
         return False, f"缺少: {missing_names}。{hint}"
 
     return True, ""
+
+
+def get_status() -> dict:
+    requested = os.getenv("TTS_DEVICE", "auto").lower()
+    if requested not in ("auto", "cpu", "cuda", "mps"):
+        return {"available": False, "device": requested, "reason": "TTS_DEVICE 請設為 auto、cpu、cuda 或 mps。"}
+    device = requested
+    if requested == "auto":
+        device = "cpu"
+        try:
+            import torch
+            if torch.cuda.is_available():
+                device = "cuda"
+            elif torch.backends.mps.is_available():
+                device = "mps"
+        except ImportError:
+            pass
+    ready, reason = _check_tts_runtime_ready()
+    if ready and not shutil.which("ffmpeg"):
+        ready, reason = False, "IndexTTS2 需要 FFmpeg，請先安裝。"
+    return {"available": ready, "device": device, "reason": reason}
 
 
 def _tts_server_url(path: str) -> str:
@@ -420,17 +442,13 @@ def generate_voice(
     Generate audio from text using IndexTTS2 subprocess and return the audio URL.
     Returns None if generation fails or environment not supported.
     """
-    if not _HAS_GPU:
-        print("[TTS Service] 跳過語音生成（需要 CUDA 或 Apple MPS）")
-        return None
-
-    ready, reason = _check_tts_runtime_ready()
-    if not ready:
-        print(f"[TTS Service] 跳過語音生成（{reason}）")
+    status = get_status()
+    if not status["available"]:
+        print(f"[TTS Service] 跳過語音生成（{status['reason']}）")
         return None
 
     ninja_ready, ninja_reason = (True, "")
-    if _SYSTEM != "Darwin":
+    if status["device"] == "cuda" and os.getenv("TTS_CUDA_KERNEL", "0") == "1":
         ninja_ready, ninja_reason = _ensure_ninja_ready()
     if not ninja_ready:
         print(f"[TTS Service] 跳過語音生成（{ninja_reason}）")
@@ -481,6 +499,7 @@ def generate_voice(
     ])
 
     env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
     sep = ";" if platform.system() == "Windows" else ":"
     env["PYTHONPATH"] = INDEX_TTS_DIR + sep + env.get("PYTHONPATH", "")
     env["PATH"] = _INDEX_TTS_BIN + sep + env.get("PATH", "")
@@ -512,7 +531,7 @@ def generate_voice(
 
     try:
         print(f"[TTS Service] Starting TTS subprocess for text: {text[:20]}...")
-        res = subprocess.run(cmd, cwd=INDEX_TTS_DIR, env=env, capture_output=True, text=True, timeout=600)
+        res = subprocess.run(cmd, cwd=INDEX_TTS_DIR, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
         if res.returncode == 0 and os.path.exists(output_path):
             print(f"[TTS Service] Successfully generated audio at {output_path}")
             return f"/uploads/generated/{filename}"

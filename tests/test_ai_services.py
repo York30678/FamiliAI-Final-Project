@@ -80,3 +80,26 @@ def test_indextts_accepts_apple_mps_without_cuda(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
     assert tts_service._check_gpu() is True
+
+
+def test_indextts_cpu_path_does_not_require_cuda_or_kernel_compiler(monkeypatch, tmp_path):
+    from services import tts_service
+    from pathlib import Path
+    monkeypatch.setattr(tts_service, "_HAS_GPU", False)
+    monkeypatch.setattr(tts_service, "GENERATED_DIR", str(tmp_path))
+    monkeypatch.setattr(tts_service, "get_status", lambda: {"available": True, "device": "cpu"})
+    ninja = Mock(side_effect=AssertionError("CPU must not need a CUDA kernel compiler"))
+    monkeypatch.setattr(tts_service, "_ensure_ninja_ready", ninja)
+    sample = tmp_path / "sample.wav"
+    sample.write_bytes(b"sample")
+
+    def run(cmd, **kwargs):
+        assert kwargs["encoding"] == "utf-8"
+        assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
+        Path(cmd[cmd.index("--output") + 1]).write_bytes(b"reply audio")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(tts_service.subprocess, "run", run)
+    url = tts_service.generate_voice("您好", speaker_sample_path=str(sample), use_persistent=False)
+    assert url.startswith("/uploads/generated/")
+    ninja.assert_not_called()

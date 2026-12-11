@@ -93,3 +93,5 @@ button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-v
 
 .scene-warning { color: #8a3c10; font-size: .95rem; line-height: 1.6; }
 .scene-warning:empty { display: none; }
+
+#sceneProgress:empty { display: none; }

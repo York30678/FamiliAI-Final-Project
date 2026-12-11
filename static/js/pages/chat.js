@@ -15,6 +15,9 @@ App.registerPage('chat', async (container, state, params) => {
   let photos = [...(elder.photos || [])];
   let history = [];
   let sceneUrl = '';
+  let sceneBusy = false;
+  let sceneQueue = null;
+  let sceneVersion = 0;
   let busy = false;
   let paused = false;
   let recording = false;
@@ -52,7 +55,7 @@ App.registerPage('chat', async (container, state, params) => {
         <div class="conversation-panel card">
           <div class="visual-controls"><button class="btn btn-secondary active" id="btnViewPhoto">🖼️ 原照片</button><button class="btn btn-secondary" id="btnViewScene" disabled>🎨 AI 場景</button><button class="btn btn-primary" id="btnGenScene" disabled>✨ 畫出場景</button></div>
           <div class="visual-stage"><div id="photoFocusDisplay" class="photo-focus-display"><div class="selection-guide" id="photoFocusPlaceholder"><p>您想聊哪一張照片？</p><button class="btn btn-primary btn-lg" data-action="open-album">📷 選擇照片</button></div><img id="photoFocusImg" class="photo-focus-image" alt="您選擇的照片" style="display:none"></div><div id="sceneDisplay" class="scene-display" style="display:none"></div></div>
-          <p id="visualCaption" class="visual-caption">照片由您選擇，人物姓名與往事由您確認。</p><p id="sceneWarning" class="scene-warning" role="status"></p>
+          <p id="visualCaption" class="visual-caption">照片由您選擇，人物姓名與往事由您確認。</p><p id="sceneProgress" class="visual-caption" role="status"></p><p id="sceneWarning" class="scene-warning" role="status"></p>
           <div class="voice-input-area"><p id="statusText" role="status">請先選擇照片</p><button class="voice-btn" id="voiceBtn" disabled><span aria-hidden="true">🎙️</span><span id="micLabel">開始說話</span></button></div>
           <details class="text-input-fallback"><summary>也可以打字</summary><form id="chatTextForm"><label class="sr-only" for="chatInput">聊天訊息或場景修改內容</label><textarea class="form-textarea" id="chatInput" rows="2" placeholder="例：這是我和阿雲，我那天穿的是花上衣。"></textarea><button class="btn btn-primary" id="chatSendBtn" type="submit" disabled>送出</button></form></details>
         </div>
@@ -84,7 +87,8 @@ App.registerPage('chat', async (container, state, params) => {
     const ready = Boolean(selectedPhoto && !paused && !busy);
     voiceButton.disabled = !ready || !capabilities?.stt_available || !capabilities?.gemini_configured;
     byId('chatSendBtn').disabled = !ready || recording || !capabilities?.gemini_configured;
-    byId('btnGenScene').disabled = !ready || recording || !capabilities?.gemini_configured || capabilities?.image_available === false || !history.some(m => m.role === 'user');
+    byId('btnGenScene').disabled = !ready || recording || sceneBusy || !capabilities?.gemini_configured || capabilities?.image_available === false || !history.some(m => m.role === 'user');
+    byId('btnGenScene').textContent = sceneBusy ? '🎨 場景更新中…' : sceneUrl ? '🎨 更新場景' : '✨ 畫出場景';
     byId('photoLibraryInput').disabled = busy || recording;
     byId('chatElderSelector').disabled = busy || recording;
     byId('btnClearChat').disabled = busy || recording;
@@ -162,6 +166,41 @@ App.registerPage('chat', async (container, state, params) => {
     byId('btnViewScene').disabled = false;
     if (switchToScene) showVisual(true);
   }
+  function queueScene(snapshot) {
+    if (!snapshot || !selectedPhoto) return;
+    sceneQueue = { id: snapshot.id, photo: selectedPhoto.filename, version: ++sceneVersion };
+    pumpScene();
+  }
+  async function pumpScene() {
+    if (sceneBusy || !sceneQueue || paused || disposed) return;
+    const job = sceneQueue;
+    sceneQueue = null;
+    sceneBusy = true;
+    byId('sceneProgress').textContent = '正在更新場景，您可以繼續聊天。';
+    updateControls();
+    try {
+      const result = await request('/api/chat/image', {
+        elder_id: elderId, photo_filename: job.photo, snapshot_id: job.id,
+      });
+      if (disposed || selectedPhoto?.filename !== job.photo || job.version !== sceneVersion) return;
+      if (result.image_url) {
+        displayScene(result.image_url);
+        history.push(result.image_message);
+        renderTranscript();
+      }
+    } catch (error) {
+      if (!disposed && job.version === sceneVersion && error.name !== 'AbortError') {
+        byId('sceneWarning').textContent = error.message;
+      }
+    } finally {
+      sceneBusy = false;
+      if (!disposed) {
+        byId('sceneProgress').textContent = '';
+        updateControls();
+        pumpScene();
+      }
+    }
+  }
   function applyResponse(response) {
     const message = response.message || { role: 'assistant', content: response.reply || '' };
     history.push({ ...message, role: 'assistant', content: response.reply || message.content || '' });
@@ -171,10 +210,14 @@ App.registerPage('chat', async (container, state, params) => {
     const warnings = response.warnings || (response.warning ? [response.warning] : []);
     byId('sceneWarning').textContent = warnings.join(' ');
     if (response.image_message) { history.push(response.image_message); renderTranscript(); }
+    if (response.image_pending || ((sceneBusy || sceneQueue) && response.memory_snapshot)) {
+      queueScene(response.memory_snapshot);
+    }
   }
   async function selectPhoto(photo) {
     if (busy || recording || paused) return;
     stopPlayback(); lastMedia = null;
+    sceneQueue = null; sceneVersion++;
     selectedPhoto = photo; history = []; sceneUrl = '';
     byId('sceneWarning').textContent = '';
     byId('btnViewScene').disabled = true;
@@ -210,6 +253,7 @@ App.registerPage('chat', async (container, state, params) => {
         await request(`/api/upload/photo/${encodeURIComponent(button.dataset.deletePhoto)}?elder_id=${encodeURIComponent(elderId)}`, undefined, 'DELETE');
         photos = photos.filter(p => p.filename !== button.dataset.deletePhoto); elder.photos = photos;
         if (selectedPhoto?.filename === button.dataset.deletePhoto) {
+          sceneQueue = null; sceneVersion++;
           selectedPhoto = null; history = []; sceneUrl = ''; lastMedia = null; stopPlayback();
           byId('photoFocusImg').style.display = 'none'; byId('photoFocusPlaceholder').style.display = 'flex';
           byId('btnViewScene').disabled = true; showVisual(false); renderTranscript(); idleStatus(); updateControls();
@@ -222,7 +266,7 @@ App.registerPage('chat', async (container, state, params) => {
     if (!text.trim() || !selectedPhoto || busy || paused) return;
     stopPlayback(); setBusy(true, 'AI 正在回應…');
     try {
-      const response = await request('/api/chat', { elder_id: elderId, photo_filename: selectedPhoto.filename, message: text.trim() });
+      const response = await request('/api/chat', { elder_id: elderId, photo_filename: selectedPhoto.filename, message: text.trim(), defer_image: true });
       if (disposed) return;
       history.push({ role: 'user', content: text.trim() });
       byId('chatInput').value = '';
@@ -234,6 +278,7 @@ App.registerPage('chat', async (container, state, params) => {
     if (busy || paused) return;
     if (!recording) {
       try {
+        stopPlayback();
         setBusy(true, '正在開啟麥克風…');
         await Recorder.start();
         if (disposed || paused) { await Recorder.stop(); return; }
@@ -259,6 +304,7 @@ App.registerPage('chat', async (container, state, params) => {
     paused = !paused; stopPlayback();
     if (recording) { recording = false; await Recorder.stop(); }
     updateControls(); idleStatus();
+    if (!paused) pumpScene();
   };
   byId('btnReplay').onclick = () => playMessage(lastMedia);
   byId('playbackSpeed').onchange = event => {
@@ -275,10 +321,11 @@ App.registerPage('chat', async (container, state, params) => {
   container.onclick = event => { if (event.target.closest('[data-action="open-album"]')) toggleAlbum(true); };
   byId('chatElderSelector').onchange = event => App.navigate('chat', { elderId: event.target.value });
   byId('btnGenScene').onclick = async () => {
-    if (!selectedPhoto || busy || paused) return;
+    if (!selectedPhoto || busy || sceneBusy || paused) return;
     setBusy(true, sceneUrl ? '依目前確認的細節更新場景…' : 'AI 正在畫出場景…');
     try {
-      const response = await request('/api/chat/image', { elder_id: elderId, photo_filename: selectedPhoto.filename });
+      const response = await request('/api/chat/image', { elder_id: elderId, photo_filename: selectedPhoto.filename, defer_image: true });
+      if (!disposed && response.image_pending) queueScene(response.memory_snapshot);
       if (!disposed && response.image_url) {
         displayScene(response.image_url);
         byId('sceneWarning').textContent = '';
@@ -300,6 +347,7 @@ App.registerPage('chat', async (container, state, params) => {
       try {
         const query = all ? 'scope=all' : `scope=photo&photo_filename=${encodeURIComponent(selectedPhoto.filename)}`;
         await request(`/api/chat/history/${encodeURIComponent(elderId)}?${query}`, undefined, 'DELETE');
+        sceneQueue = null; sceneVersion++;
         history = []; sceneUrl = ''; lastMedia = null; byId('btnViewScene').disabled = true;
         showVisual(false); renderTranscript(); idleStatus(); App.toast('對話與記憶已刪除', 'success');
       } catch (error) { notify(error); }

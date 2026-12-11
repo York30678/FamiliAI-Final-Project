@@ -4,6 +4,24 @@
 
 此版本延續 Group 4 的《FamiliAI — An AI Companion for Older Adults Living Alone》規劃，由 [morganho517/CV_report](https://github.com/morganho517/CV_report) 提供的專案 ZIP 修改而來。
 
+## 完整 demo 的目前狀態
+
+照片聊天、Whisper 音訊辨識、本機生圖和局部修圖已在 Linux CPU 工作區實測。IndexTTS2 熟悉音色與 SadTalker 說話肖像已完成程式串接與模擬模型整合測試，仍需在錄影機器上用實際授權素材完成推論、播放和品質驗收。
+
+| 原提案項目 | 目前驗證狀態 |
+| --- | --- |
+| 長者自行選照片、AI 依可見線索提問 | 已實測 |
+| 角色名稱、關係、說話風格與素材同意 | 已完成介面與 API 測試 |
+| Whisper 語音輸入 | 已實測音訊檔與上傳 API，實體麥克風全流程待實機確認 |
+| 人物、事件與跨照片記憶延續 | 已完成儲存與跨照片回歸測試 |
+| 場景生成與口述修正 | 已實測素色上衣改花上衣及遮罩外像素保留 |
+| 熟悉聲音的複製 | 已串接 IndexTTS2，實際音色相似度待驗證 |
+| 隨語音動口的肖像 | 已串接 SadTalker，實際影片與嘴型同步待驗證 |
+| 大字、字幕、語速、暫停、刪除 | 已完成瀏覽器流程測試 |
+| 長者與家屬試用、修圖方法比較、音色及同步量測 | 尚待完成原提案的成果評估 |
+
+畫面上可選的一般裝置朗讀可供語音備援。完整 demo 仍需展示實際產出的熟悉音色與動態肖像。
+
 ## 功能
 
 - 設定角色名稱、與長者的關係及說話習慣。使用聲音與肖像前，確認素材本人的同意。
@@ -24,9 +42,34 @@ bash setup_macos.sh
 
 將 .env 的 GEMINI_API_KEY 填入自己的 Gemini 金鑰，再執行 bash run.sh。瀏覽器開啟 http://127.0.0.1:5000。第一次畫圖會下載約 2.7 GB 的 Stable Diffusion 權重，Apple Silicon 會自動選擇 MPS。實際速度需要在你的 Mac 驗證。
 
-需要熟悉音色時，可先安裝 FFmpeg，再執行 bash setup_macos.sh --voice 安裝 IndexTTS2。這會額外下載語音模型。角色設定取得本人同意並上傳聲音樣本後，才會執行音色複製。上游 IndexTTS2 已支援 MPS，此專案已解除原本的 CUDA-only 檢查，MPS 實際推論仍待 Mac 驗證。
+需要熟悉音色時，先安裝 FFmpeg，再執行 bash setup_macos.sh --voice。若準備錄製完整影音 demo，使用下列指令安裝 IndexTTS2 與 SadTalker 的獨立環境和模型。
 
-聊天畫面可勾選「一般朗讀（裝置語音）」使用瀏覽器朗讀文字。它使用一般語音，熟悉音色由 IndexTTS2 提供。SadTalker 的對嘴動畫目前維持 CUDA 選配，Mac 可先使用靜態肖像。
+~~~bash
+bash setup_macos.sh --full
+~~~
+
+完成安裝後重新啟動主程式，再於角色設定取得本人同意並上傳聲音與肖像。IndexTTS2 在 Apple Silicon 使用 MPS 或 CPU，SadTalker 在 Mac 使用 CPU。兩者實際速度、音色與對嘴效果仍待 Mac 驗證。
+
+聊天畫面可勾選「一般朗讀（裝置語音）」使用瀏覽器朗讀文字。熟悉音色由 IndexTTS2 提供。背景生圖期間可以繼續聊天，系統只採用仍符合最新對話的場景結果。
+
+## 作業系統相容性
+
+| 平台 | 基礎功能與本機生圖 | 熟悉音色與說話肖像 | 實測狀態 |
+| --- | --- | --- | --- |
+| Linux x86-64 | CPU 或 CUDA 路徑 | IndexTTS2 與 SadTalker 可走 CPU／CUDA | 目前工作區已實測 CPU 聊天、Whisper、生圖及修圖；完整影音模型待實測 |
+| Apple Silicon macOS | MPS 或 CPU 路徑 | IndexTTS2 可走 MPS／CPU，SadTalker 走 CPU | 安裝入口及程式路徑已提供，Mac 實機效能與影音待驗證 |
+| Windows x64 | CPU 或 NVIDIA CUDA 路徑 | IndexTTS2 與 SadTalker 可走 CPU／CUDA | PowerShell 語法、參數流程及 Windows 路徑有測試，完整 Windows 實機待驗證 |
+
+Intel Mac 與 Windows ARM 的完整本機模型環境尚未支援這份依賴組合。瀏覽器介面可連到其他受支援平台的後端，跨機錄音需要 HTTPS 或 localhost 連線。
+
+Windows PowerShell 可使用下列入口。完整模型模式需要 Git、uv 與已加入 PATH 的 FFmpeg。
+
+~~~powershell
+.\setup_windows.ps1
+.\run.ps1
+~~~
+
+需要完整影音模型時，先執行 .\setup_windows.ps1 -Video。可用 -VideoDevice cpu 指定 CPU 安裝，或 -VideoDevice cuda 選擇 NVIDIA CUDA 版本。實際 GPU 支援取決於對應的 PyTorch、驅動和硬體，錄影前需實機驗證。
 
 ## 通用啟動方式
 
@@ -57,8 +100,8 @@ uv run 會依指定 extras 同步環境。需要錄音時，請保留 --extra sp
 | 語音辨識 | Whisper | faster-whisper 執行 Whisper，可在 CPU 運作 |
 | 對話與照片理解 | Gemini 2.5 Flash | Gemini 3.5 Flash Lite |
 | 場景生成與修改 | Gemini 3.1 Flash Image Preview | 本機 Stable Diffusion 1.5 Inpainting |
-| 熟悉聲音 | IndexTTS2 | 選配 MPS／CUDA 模型 |
-| 說話肖像 | SadTalker | 選配 GPU 模型 |
+| 熟悉聲音 | IndexTTS2 | CPU／MPS／CUDA 獨立模型環境 |
+| 說話肖像 | SadTalker | CPU／CUDA 獨立模型環境 |
 
 2026-12-11 的實測中，Google 對新帳號的 Gemini 2.5 Flash 請求回傳 404，並建議 Gemini 3.5 Flash Lite。此版本已改用可連線的模型。若帳號具備原模型權限，可在 .env 將 GEMINI_CHAT_MODEL 設為 gemini-2.5-flash。圖片後端預設 IMAGE_BACKEND=local，圖片推論在本機執行。Gemini 的文字與照片理解仍用於聊天、英文場景提示和修改區域定位，受該帳號免費額度限制。
 
@@ -68,18 +111,18 @@ uv run 會依指定 extras 同步環境。需要錄音時，請保留 --extra sp
 
 IMAGE_BACKEND=gemini 時，Google 圖片模型需要帳號具備可用的配額與計費設定。配額不足時會顯示 429 提示，既有對話與修正仍會儲存。
 
-## GPU 影音環境
+## Linux 完整影音環境
 
-IndexTTS2 與 SadTalker 使用各自的 Python 3.10 環境，和主程式隔離。Linux 上安裝 NVIDIA 驅動、FFmpeg 和 wget 後，可執行以下流程。它會下載較大的模型與 GPU 套件。
+IndexTTS2 與 SadTalker 使用各自的 Python 3.10 環境，和主程式隔離。Linux 上安裝 Git、uv 與 FFmpeg 後，可執行以下流程。它會依可用硬體安裝模型環境，並下載必要權重。NVIDIA CUDA 路徑需相容的驅動。
 
 ~~~bash
-bash setup_linux.sh --gpu
+bash setup_linux.sh --full
 uv run --extra speech --extra local-images --extra gpu app.py
 ~~~
 
-此安裝流程尚待 GPU 機器驗證。各模型的授權、硬體需求和上游安裝說明，請參考 [IndexTTS2](https://github.com/index-tts/index-tts) 與 [SadTalker](https://github.com/OpenTalker/SadTalker)。
+影音安裝與推論流程仍待目標機器驗證。各模型的授權、硬體需求和上游安裝說明，請參考 [IndexTTS2](https://github.com/index-tts/index-tts) 與 [SadTalker](https://github.com/OpenTalker/SadTalker)。
 
-在長者設定中上傳取得本人同意的聲音與肖像後，才會用於影音生成。可用 .env 的 SADTALKER_PYTHON 指定既有模型環境。模型缺檔或環境未就緒時，系統仍可啟動並使用已設定好的其他功能。
+在長者設定中上傳取得本人同意的聲音與肖像後，才會用於影音生成。可用 .env 的 SADTALKER_PYTHON 指定既有模型環境。模型缺檔或環境未就緒時，介面會顯示目前狀態。影音推論失敗會保留對話文字並提示缺少的輸出。完整 demo 驗收時應確認實際聲音與影片都有產出。預設使用 PyTorch 算子，額外 CUDA kernel 編譯加速可透過 TTS_CUDA_KERNEL=1 開啟。
 
 ## 資料與程式
 
@@ -103,8 +146,23 @@ uv run --extra speech --extra local-images --group dev pytest -q
 
 測試涵蓋角色同意與素材歸屬、同時寫入資料、照片切換與刪除後的記憶、圖譜識別字、既有場景圖作為編輯輸入，以及模型部分失敗時保留對話。測試中的模型替身只用於回歸檢查。
 
-2026-12-11 已通過 37 項回歸測試，並以桌機與 390px 手機寬度檢查介面、錄音清理、暫停、重播、裝置朗讀及 API 失敗提示。另已實測 Gemini 照片開場、文字聊天、確認記憶，以及 Whisper 音訊辨識與上傳 API。
+2026-12-11 已通過 48 項回歸測試，並以桌機與 390px 手機寬度檢查介面、錄音清理、暫停、重播、裝置朗讀及 API 失敗提示。另已實測 Gemini 照片開場、文字聊天、確認記憶，以及 Whisper 音訊辨識與上傳 API。
 
 本機 Stable Diffusion 已在 Linux CPU 完成 512×512、20 步的場景生成與局部修改，將左側人物的素色上衣改成花上衣，並保留右側藍色衣物與背景。修圖約需 4 分 35 秒，這是目前雙核心 CPU 工作區的數據。Mac 的 MPS 效能仍須在實機量測。
 
-原規劃的 Gemini 圖片 API 在這把測試金鑰上回傳免費配額為 0 的 429，預設本機後端可繼續生成圖片。當前工作區沒有 Apple MPS 或 CUDA GPU，IndexTTS2、SadTalker 的實際推論、音色相似度與嘴型同步仍待對應機器驗證。MPS 選擇程式與 Safari MP4 錄音格式有回歸測試，實際 Safari 與 Mac 影音效果仍需實機確認。
+原規劃的 Gemini 圖片 API 在這把測試金鑰上回傳免費配額為 0 的 429，預設本機後端可繼續生成圖片。當前工作區沒有 Apple MPS 或 CUDA GPU，也尚未安裝完整影音模型。IndexTTS2、SadTalker 的實際推論、音色相似度與嘴型同步仍待對應機器驗證。MPS 選擇程式與 Safari MP4 錄音格式有回歸測試，實際 Safari 與 Mac 影音效果仍需實機確認。
+
+
+## 錄影前的完整流程驗收
+
+先下載模型，並用實際麥克風、喇叭與本人同意的素材完整跑一輪，再開始錄製。記錄各步驟實際等待時間，確認錄音權限與音量。
+
+1. 設定角色名稱、關係、說話習慣、授權肖像與聲音樣本。
+2. 長者選一張照片，用麥克風說明人物與往事。確認轉錄文字和 AI 回覆一致。
+3. 實際聽到設定音色的回覆，並看到肖像隨同一段語音動口。這一步需檢查影片播放與嘴型，不能只看設定欄位是否存在。
+4. 讓系統繪製場景，圖片更新期間再說一段話，確認對話能繼續。
+5. 說出具體修正，例如「我的上衣改成花上衣，朋友的藍衣保留」，確認新圖與其他細節。
+6. 重新進入聊天室或換照片，確認已確認的人物與往事能接續。
+7. 暫停並確認錄音和播放停止，再清除這位長者的全部對話，確認相關記憶已移除。
+
+以上步驟尚待錄影目標機器的完整實測，尤其是熟悉音色與動態肖像。目前已完成的回歸測試與本機圖片案例，可作為程式驗證紀錄。

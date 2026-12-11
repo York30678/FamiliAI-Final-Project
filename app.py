@@ -30,12 +30,10 @@ def create_app():
         local_image = local_image_service.get_status()
         image_ready = (local_image["available"] if gemini_service.IMAGE_BACKEND == "local"
                        else gemini_service.is_configured())
-        tts_ready = tts_service._HAS_GPU and tts_service._check_tts_runtime_ready()[0]
-        video_ready = bool(
-            video_service._HAS_GPU
-            and (Path(video_service.SADTALKER_DIR) / "inference.py").exists()
-            and (Path(video_service.SADTALKER_DIR) / "checkpoints" / "SadTalker_V0.0.2_256.safetensors").is_file()
-        )
+        tts = tts_service.get_status()
+        tts_ready = tts["available"]
+        video = video_service.get_status()
+        video_ready = video["available"]
         messages = []
         if not gemini_service.is_configured():
             messages.append("尚未設定 Gemini 金鑰，照片聊天與場景生成暫時無法使用。")
@@ -47,9 +45,9 @@ def create_app():
                 if image_ready else local_image["reason"]
             )
         if not tts_ready:
-            messages.append("熟悉聲音尚未啟用，需要 Apple MPS 或 CUDA、IndexTTS2 模型與經同意的聲音樣本。")
+            messages.append(tts["reason"])
         if not video_ready:
-            messages.append("說話肖像尚未啟用，需要 SadTalker 模型與經同意的肖像。")
+            messages.append(video["reason"])
         return jsonify(
             gemini_configured=gemini_service.is_configured(), stt_available=stt["available"],
             tts_available=bool(tts_ready), video_available=video_ready, messages=messages,
@@ -57,7 +55,7 @@ def create_app():
             image_backend=gemini_service.IMAGE_BACKEND, image_available=image_ready,
             image_model=local_image["model"] if gemini_service.IMAGE_BACKEND == "local" else gemini_service.IMAGE_MODEL,
             image_device=local_image["device"] if gemini_service.IMAGE_BACKEND == "local" else "api",
-            whisper_model=stt["model"],
+            whisper_model=stt["model"], video_device=video["device"], tts_device=tts["device"],
         )
 
     @app.get("/uploads/<path:filename>")
