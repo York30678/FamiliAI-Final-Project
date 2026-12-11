@@ -33,8 +33,8 @@ bash setup_macos.sh
 安裝 [uv](https://docs.astral.sh/uv/getting-started/installation/) 與 Git。主程式使用 Python 3.12，uv 會協助管理 Python 和套件。
 
 ~~~bash
-git clone --recurse-submodules <此專案的 repository URL>
-cd <專案資料夾>
+git clone --recurse-submodules https://github.com/York30678/FamiliAI-Final-Project.git
+cd FamiliAI-Final-Project
 uv sync --extra speech --extra local-images
 ~~~
 
