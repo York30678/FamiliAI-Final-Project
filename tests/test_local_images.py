@@ -63,7 +63,9 @@ def test_local_provider_uses_text_model_for_visual_edit_plan(monkeypatch, tmp_pa
     output = gemini_service._generate_image_from_prompt("請把左邊上衣改成花色", str(source))
     assert output == b"local png"
     assert generate.call_args.kwargs["model"] == gemini_service.MODEL
-    assert generate.call_args.kwargs["contents"][0].parts[0].inline_data.data == source.read_bytes()
+    image_part = generate.call_args.kwargs["contents"][0].parts[0].inline_data
+    assert image_part.mime_type == "image/jpeg"
+    assert Image.open(io.BytesIO(image_part.data)).size == (16, 16)
     assert local_generate.call_args.args == (
         "Floral blouse on the left woman", str(source), [[0.1, 0.4, 0.4, 0.8]],
     )

@@ -27,6 +27,7 @@ App.registerPage('chat', async (container, state, params) => {
   let lastMedia = null;
   let capabilities = null;
   const requests = new AbortController();
+  const mediaPolls = new Set();
   App.setPageCleanup(() => {
     disposed = true;
     requests.abort();
@@ -55,7 +56,7 @@ App.registerPage('chat', async (container, state, params) => {
         <div class="conversation-panel card">
           <div class="visual-controls"><button class="btn btn-secondary active" id="btnViewPhoto">🖼️ 原照片</button><button class="btn btn-secondary" id="btnViewScene" disabled>🎨 AI 場景</button><button class="btn btn-primary" id="btnGenScene" disabled>✨ 畫出場景</button></div>
           <div class="visual-stage"><div id="photoFocusDisplay" class="photo-focus-display"><div class="selection-guide" id="photoFocusPlaceholder"><p>您想聊哪一張照片？</p><button class="btn btn-primary btn-lg" data-action="open-album">📷 選擇照片</button></div><img id="photoFocusImg" class="photo-focus-image" alt="您選擇的照片" style="display:none"></div><div id="sceneDisplay" class="scene-display" style="display:none"></div></div>
-          <p id="visualCaption" class="visual-caption">照片由您選擇，人物姓名與往事由您確認。</p><p id="sceneProgress" class="visual-caption" role="status"></p><p id="sceneWarning" class="scene-warning" role="status"></p>
+          <p id="visualCaption" class="visual-caption">照片由您選擇，人物姓名與往事由您確認。</p><p id="sceneProgress" class="visual-caption" role="status"></p><p id="mediaProgress" class="visual-caption" role="status"></p><p id="sceneWarning" class="scene-warning" role="status"></p>
           <div class="voice-input-area"><p id="statusText" role="status">請先選擇照片</p><button class="voice-btn" id="voiceBtn" disabled><span aria-hidden="true">🎙️</span><span id="micLabel">開始說話</span></button></div>
           <details class="text-input-fallback"><summary>也可以打字</summary><form id="chatTextForm"><label class="sr-only" for="chatInput">聊天訊息或場景修改內容</label><textarea class="form-textarea" id="chatInput" rows="2" placeholder="例：這是我和阿雲，我那天穿的是花上衣。"></textarea><button class="btn btn-primary" id="chatSendBtn" type="submit" disabled>送出</button></form></details>
         </div>
@@ -70,14 +71,28 @@ App.registerPage('chat', async (container, state, params) => {
   const transcript = byId('chatTranscript');
   const album = byId('albumDrawer');
   const overlay = byId('albumDrawerOverlay');
-  async function request(url, body, method = 'POST') {
-    const options = { method, signal: requests.signal };
+  async function request(url, body, method = 'POST', timeoutMs = 60000) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const abortForPageChange = () => controller.abort();
+    if (requests.signal.aborted) controller.abort();
+    else requests.signal.addEventListener('abort', abortForPageChange, { once: true });
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    const options = { method, signal: controller.signal };
     if (body instanceof FormData) options.body = body;
     else if (body !== undefined) { options.headers = { 'Content-Type': 'application/json' }; options.body = JSON.stringify(body); }
-    const response = await fetch(url, options);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || '請求失敗');
-    return data;
+    try {
+      const response = await fetch(url, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '請求失敗');
+      return data;
+    } catch (error) {
+      if (timedOut) throw new Error('AI 等待逾時；文字若稍後完成會保存在對話中，你可以先切換其他頁面。');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      requests.signal.removeEventListener('abort', abortForPageChange);
+    }
   }
   function notify(error) {
     if (!disposed && error.name !== 'AbortError') { status.textContent = error.message; App.toast(error.message, 'error'); }
@@ -158,7 +173,9 @@ App.registerPage('chat', async (container, state, params) => {
     byId('sceneDisplay').style.display = scene ? 'flex' : 'none';
     byId('btnViewScene').classList.toggle('active', scene);
     byId('btnViewPhoto').classList.toggle('active', !scene);
-    byId('visualCaption').textContent = scene ? 'AI 生成示意圖。哪裡不同，請直接說出來修改。' : '照片由您選擇，人物姓名與往事由您確認。';
+    byId('visualCaption').textContent = scene
+      ? 'AI 場景為示意圖。想調整時，先在對話說明細節，再按「更新場景」。'
+      : '照片由您選擇，人物姓名與往事由您確認。';
   }
   function displayScene(url, switchToScene = true) {
     sceneUrl = url;
@@ -205,14 +222,56 @@ App.registerPage('chat', async (container, state, params) => {
     const message = response.message || { role: 'assistant', content: response.reply || '' };
     history.push({ ...message, role: 'assistant', content: response.reply || message.content || '' });
     renderTranscript();
-    playMessage(message);
+    if (message.media_pending) {
+      playMessage(message, false);
+      byId('mediaProgress').textContent = '文字已就緒，語音或肖像影片正在背景製作；你可以繼續使用系統。';
+      watchReplyMedia(message.id, selectedPhoto?.filename);
+    } else {
+      playMessage(message);
+      byId('mediaProgress').textContent = message.media_warning || '';
+    }
     if (response.image_url || response.image_message?.image_url) displayScene(response.image_url || response.image_message.image_url);
     const warnings = response.warnings || (response.warning ? [response.warning] : []);
     byId('sceneWarning').textContent = warnings.join(' ');
     if (response.image_message) { history.push(response.image_message); renderTranscript(); }
-    if (response.image_pending || ((sceneBusy || sceneQueue) && response.memory_snapshot)) {
+    if ((sceneBusy || sceneQueue) && response.memory_snapshot) {
       queueScene(response.memory_snapshot);
     }
+  }
+  function watchReplyMedia(messageId, photoFilename) {
+    if (!messageId || mediaPolls.has(messageId)) return;
+    mediaPolls.add(messageId);
+    const poll = async () => {
+      if (disposed || selectedPhoto?.filename !== photoFilename) { mediaPolls.delete(messageId); return; }
+      try {
+        const messages = await request(
+          `/api/chat/history/${encodeURIComponent(elderId)}?photo_filename=${encodeURIComponent(photoFilename)}`,
+          undefined, 'GET', 10000,
+        );
+        const updated = messages.find(item => item.id === messageId);
+        if (!updated) { mediaPolls.delete(messageId); return; }
+        const index = history.findIndex(item => item.id === messageId);
+        const previous = index >= 0 ? history[index] : null;
+        if (index >= 0) history[index] = updated;
+        if (updated.audio_url && !previous?.audio_url) playMessage(updated);
+        else if (updated.video_url && !previous?.video_url) playMessage(updated, false);
+        if (!updated.media_pending) {
+          byId('mediaProgress').textContent = updated.media_warning || '';
+          if (!updated.audio_url && !updated.video_url && !updated.media_warning && byId('deviceSpeech').checked) {
+            playMessage(updated);
+          }
+          mediaPolls.delete(messageId);
+          return;
+        }
+        byId('mediaProgress').textContent = updated.audio_url
+          ? '語音已就緒，肖像影片仍在背景製作。'
+          : '文字已就緒，語音或肖像影片正在背景製作；你可以繼續使用系統。';
+      } catch (error) {
+        if (error.name === 'AbortError') { mediaPolls.delete(messageId); return; }
+      }
+      setTimeout(poll, 1800);
+    };
+    setTimeout(poll, 600);
   }
   async function selectPhoto(photo) {
     if (busy || recording || paused) return;
@@ -220,6 +279,7 @@ App.registerPage('chat', async (container, state, params) => {
     sceneQueue = null; sceneVersion++;
     selectedPhoto = photo; history = []; sceneUrl = '';
     byId('sceneWarning').textContent = '';
+    byId('mediaProgress').textContent = '';
     byId('btnViewScene').disabled = true;
     byId('photoFocusImg').src = `/uploads/photos/${encodeURIComponent(photo.filename)}`;
     byId('photoFocusImg').style.display = 'block'; byId('photoFocusPlaceholder').style.display = 'none';
@@ -233,7 +293,11 @@ App.registerPage('chat', async (container, state, params) => {
       if (lastScene) displayScene(lastScene.image_url, false);
       const lastReply = [...history].reverse().find(m => m.role === 'assistant'
         && (m.audio_url || m.video_url || (m.content && !m.image_url?.startsWith('/uploads/generated/'))));
-      if (lastReply) playMessage(lastReply, false);
+      if (lastReply) {
+        playMessage(lastReply, false);
+        if (lastReply.media_pending) watchReplyMedia(lastReply.id, photo.filename);
+        else byId('mediaProgress').textContent = lastReply.media_warning || '';
+      }
       if (!history.length && capabilities?.gemini_configured) {
         status.textContent = 'AI 正在看照片…';
         const response = await request('/api/chat/photo-opening', { elder_id: elderId, photo_filename: photo.filename });

@@ -1,6 +1,7 @@
 """Photo-chat regressions using model doubles, without external API calls."""
 
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -100,6 +101,12 @@ def test_scene_correction_edits_existing_scene_from_same_photo(chat_system, monk
         "elder_id": system.elder_id, "photo_filename": "home.png", "message": "我穿花上衣",
     })
     assert response.status_code == 200
+    gemini_service.generate_iterative_memory_image.assert_not_called()
+    response = system.client.post("/api/chat/image", json={
+        "elder_id": system.elder_id, "photo_filename": "home.png",
+        "correction": "我穿花上衣",
+    })
+    assert response.status_code == 200
     request = gemini_service.generate_iterative_memory_image.call_args.kwargs
     assert request["current_image_path"] == str(system.generated / "home_scene.png")
     assert request["correction"] == "我穿花上衣"
@@ -123,7 +130,19 @@ def test_partial_memory_or_image_failure_keeps_conversation(chat_system, monkeyp
         "elder_id": system.elder_id, "photo_filename": "beach.png", "message": "我穿花上衣",
     })
     assert response.status_code == 200
-    assert response.get_json()["warnings"]
+    if failed_step == "memory":
+        assert response.get_json()["warnings"]
+    else:
+        assert response.get_json()["warnings"] == []
+        pending = system.client.post("/api/chat/image", json={
+            "elder_id": system.elder_id, "photo_filename": "beach.png", "defer_image": True,
+        }).get_json()
+        assert pending["image_pending"] is True
+        failed_image = system.client.post("/api/chat/image", json={
+            "elder_id": system.elder_id, "photo_filename": "beach.png",
+            "snapshot_id": pending["memory_snapshot"]["id"],
+        })
+        assert failed_image.status_code == 503
     history = data_service.get_chat_history(system.elder_id, "beach.png")
     assert [(entry["role"], entry["content"]) for entry in history] == [
         ("user", "我穿花上衣"), ("assistant", "那天和誰一起去呢？"),
@@ -226,7 +245,7 @@ def test_safari_mp4_recording_upload_is_accepted(chat_system, monkeypatch, tmp_p
     assert list((tmp_path / "audio").iterdir()) == []
 
 
-def test_deferred_chat_returns_reply_before_rendering_scene(chat_system, monkeypatch):
+def test_chat_does_not_start_scene_until_user_requests_it(chat_system, monkeypatch):
     system = chat_system
     monkeypatch.setattr(gemini_service, "summarize_memory_state", Mock(return_value={
         "confirmed_details": ["我穿花上衣"],
@@ -237,9 +256,10 @@ def test_deferred_chat_returns_reply_before_rendering_scene(chat_system, monkeyp
         "message": "我穿花上衣", "defer_image": True,
     })
     result = response.get_json()
-    assert response.status_code == 200 and result["image_pending"] is True
+    assert response.status_code == 200 and "image_pending" not in result
     assert result["message"]["content"]
     gemini_service.generate_iterative_memory_image.assert_not_called()
+    # The explicit scene action still renders the user's requested image.
     rendered = system.client.post("/api/chat/image", json={
         "elder_id": system.elder_id, "photo_filename": "beach.png",
         "snapshot_id": result["memory_snapshot"]["id"],
@@ -324,13 +344,62 @@ def test_full_media_response_and_deferred_scene_through_chat_api(chat_system, mo
         "elder_id": system.elder_id, "photo_filename": "beach.png",
         "message": "我穿花上衣", "defer_image": True,
     }).get_json()
-    assert response["message"]["audio_url"].endswith(".wav")
-    assert response["message"]["video_url"].endswith(".mp4")
-    assert response["image_pending"] is True
+    assert response["message"]["media_pending"] is True
+    assert "image_pending" not in response
     assert response["warnings"] == []
+    deadline = time.monotonic() + 3
+    media_message = None
+    while time.monotonic() < deadline:
+        history = system.client.get(
+            f"/api/chat/history/{system.elder_id}?photo_filename=beach.png",
+        ).get_json()
+        media_message = next(item for item in history if item["id"] == response["message"]["id"])
+        if not media_message["media_pending"]:
+            break
+        time.sleep(0.01)
+    assert media_message["audio_url"].endswith(".wav")
+    assert media_message["video_url"].endswith(".mp4")
     image = system.client.post("/api/chat/image", json={
         "elder_id": system.elder_id, "photo_filename": "beach.png",
         "snapshot_id": response["memory_snapshot"]["id"],
     })
     assert image.status_code == 200
     assert image.get_json()["status"] == "ready"
+
+
+def test_profile_delete_does_not_wait_for_photo_opening(chat_system, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    system = chat_system
+    started, release = Event(), Event()
+
+    def slow_opening(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return "這是一張測試照片。"
+
+    monkeypatch.setattr(gemini_service, "generate_photo_opening", slow_opening)
+    app = system.client.application
+
+    def open_photo():
+        with app.test_client() as client:
+            return client.post("/api/chat/photo-opening", json={
+                "elder_id": system.elder_id, "photo_filename": "beach.png",
+            })
+
+    def delete_profile():
+        with app.test_client() as client:
+            return client.delete(f"/api/elders/{system.elder_id}")
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            opening = workers.submit(open_photo)
+            assert started.wait(2)
+            deleted = workers.submit(delete_profile).result(timeout=2)
+            assert deleted.status_code == 200
+            release.set()
+            assert opening.result(timeout=2).status_code == 404
+    finally:
+        release.set()
+    assert data_service.get_elder(system.elder_id) is None

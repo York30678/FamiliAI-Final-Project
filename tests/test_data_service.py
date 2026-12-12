@@ -38,7 +38,7 @@ class ProfileStorageTests(unittest.TestCase):
         data._write(data.ELDERS_FILE, legacy)
         self.assertIsNone(data.get_assistant_config(self.elder_id)["avatar_image_path"])
         consented = data.update_assistant_config(self.elder_id, {"consent_granted": True})
-        self.assertEqual(consented["avatar_image_path"], str(asset))
+        self.assertEqual(consented["avatar_image_path"], str(asset.resolve()))
         revoked = data.update_assistant_config(self.elder_id, {"consent_granted": False})
         self.assertIsNone(revoked["avatar_image_path"])
 

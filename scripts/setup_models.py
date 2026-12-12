@@ -64,10 +64,22 @@ def install_voice():
     # NumPy 1. Replace that wheel inside this dedicated runtime without touching
     # upstream source or lock files. Do not re-sync it before downloading weights.
     run("uv", "pip", "install", "--python", python, "--no-deps", "opencv-python==4.11.0.86")
-    run(python, "-c",
-        "import sys; from huggingface_hub import snapshot_download; "
-        "snapshot_download('IndexTeam/IndexTTS-2', local_dir=sys.argv[1])",
-        folder / "checkpoints")
+    old_disable_xet = os.environ.get("HF_HUB_DISABLE_XET")
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
+    try:
+        run(python, "-c",
+            "import sys; from huggingface_hub import snapshot_download; "
+            "snapshot_download('IndexTeam/IndexTTS-2', local_dir=sys.argv[1])",
+            folder / "checkpoints")
+        run(python, "-c",
+            "import sys; from indextts.utils.model_download import ensure_models_available; "
+            "ensure_models_available(sys.argv[1])",
+            folder / "checkpoints")
+    finally:
+        if old_disable_xet is None:
+            os.environ.pop("HF_HUB_DISABLE_XET", None)
+        else:
+            os.environ["HF_HUB_DISABLE_XET"] = old_disable_xet
 
 
 def install_video(device):

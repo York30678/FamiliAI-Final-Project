@@ -41,7 +41,7 @@ def create_app():
             messages.append(stt["reason"])
         if gemini_service.IMAGE_BACKEND == "local":
             messages.append(
-                f"場景圖使用本機模型（{local_image['device'].upper()}），首次使用會下載模型。"
+                f"場景圖使用本機模型（{local_image['device'].upper()}）。"
                 if image_ready else local_image["reason"]
             )
         if not tts_ready:

@@ -49,6 +49,15 @@ def test_missing_portrait_runtime_is_reported_without_launch(monkeypatch, tmp_pa
     probe.assert_not_called()
 
 
+def test_sadtalker_cold_dependency_probe_has_time_to_import(monkeypatch, tmp_path):
+    probe = Mock(return_value=SimpleNamespace(
+        returncode=0, stdout='{"cuda": false}', stderr="",
+    ))
+    monkeypatch.setattr(video_service.subprocess, "run", probe)
+    assert video_service._python_has_sadtalker_deps(str(tmp_path / "model-python")) == (True, "", False)
+    assert probe.call_args.kwargs["timeout"] == 120
+
+
 def test_dedicated_windows_runtime_is_selected_before_ambient_conda(monkeypatch, tmp_path):
     model = tmp_path / "SadTalker"
     python = model / ".venv" / "Scripts" / "python.exe"

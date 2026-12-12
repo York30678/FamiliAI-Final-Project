@@ -150,10 +150,7 @@ def _check_gpu() -> bool:
 _HAS_GPU = _check_gpu()
 _SYSTEM = platform.system()
 
-if not _HAS_GPU:
-    print(f"[Video Service] 使用 CPU 說話肖像路徑（系統：{_SYSTEM}），模型仍需安裝。")
-else:
-    print(f"[Video Service] ✅ GPU 環境就緒（系統：{_SYSTEM}）")
+print(f"[Video Service] 實際裝置與模型狀態由 SadTalker 專用環境檢查（系統：{_SYSTEM}）。")
 
 
 def _find_python() -> str:
@@ -187,7 +184,7 @@ def _python_has_sadtalker_deps(python_path: str) -> tuple[bool, str, bool]:
     try:
         check = subprocess.run(
             [python_path, "-c", probe], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=30,
+            encoding="utf-8", errors="replace", timeout=120,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
         if check.returncode == 0:

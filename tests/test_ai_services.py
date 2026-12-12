@@ -2,8 +2,10 @@
 
 from types import SimpleNamespace
 from unittest.mock import Mock
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
 from services import gemini_service, stt_service
 
@@ -12,7 +14,7 @@ def test_scene_correction_submits_current_image(monkeypatch, tmp_path):
     """A correction must edit the existing image, preserving its visual context."""
     monkeypatch.setattr(gemini_service, "IMAGE_BACKEND", "gemini")
     source = tmp_path / "current.png"
-    source.write_bytes(b"existing-scene")
+    Image.new("RGB", (1600, 800), "blue").save(source)
     client = SimpleNamespace(models=SimpleNamespace(generate_content=Mock(return_value=SimpleNamespace(
         parts=[SimpleNamespace(inline_data=SimpleNamespace(mime_type="image/png", data=b"edited-scene"))],
     ))))
@@ -26,7 +28,8 @@ def test_scene_correction_submits_current_image(monkeypatch, tmp_path):
     )
     request = client.models.generate_content.call_args.kwargs
     parts = request["contents"][0].parts
-    assert parts[0].inline_data.data == b"existing-scene"
+    assert parts[0].inline_data.mime_type == "image/jpeg"
+    assert Image.open(BytesIO(parts[0].inline_data.data)).size == (1536, 768)
     assert "我穿花上衣" in parts[1].text
     assert "朋友穿藍衣" in parts[1].text
     assert request["model"] == gemini_service.IMAGE_MODEL
@@ -36,7 +39,7 @@ def test_scene_correction_submits_current_image(monkeypatch, tmp_path):
 
 def test_dialogue_receives_persona_memory_and_original_photo(monkeypatch, tmp_path):
     photo = tmp_path / "selected.jpg"
-    photo.write_bytes(b"selected-photo")
+    Image.new("RGB", (800, 600), "green").save(photo)
     client = SimpleNamespace(models=SimpleNamespace(generate_content=Mock(return_value=SimpleNamespace(text="想聊那一天嗎？"))))
     monkeypatch.setattr(gemini_service, "_get_client", lambda: client)
     elder = {"assistant_config": {"assistant_name": "阿翔", "relationship": "孫子", "speaking_style": "慢慢說"}}
@@ -51,7 +54,8 @@ def test_dialogue_receives_persona_memory_and_original_photo(monkeypatch, tmp_pa
     system = request["config"].system_instruction
     assert all(word in system for word in ["阿翔", "孫子", "慢慢說", "AI"])
     parts = request["contents"][0].parts
-    assert parts[0].inline_data.data == b"selected-photo"
+    assert parts[0].inline_data.mime_type == "image/jpeg"
+    assert Image.open(BytesIO(parts[0].inline_data.data)).size == (800, 600)
     assert "阿雲" in parts[1].text and "同學" in parts[1].text
     assert request["model"] == gemini_service.MODEL
 
@@ -80,6 +84,64 @@ def test_indextts_accepts_apple_mps_without_cuda(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
     assert tts_service._check_gpu() is True
+
+
+def test_tts_readiness_requires_all_auxiliary_model_weights(monkeypatch, tmp_path):
+    from services import tts_service
+
+    checkpoint = tmp_path / "checkpoints"
+    (checkpoint / "qwen0.6bemo4-merge").mkdir(parents=True)
+    required = [checkpoint / name for name in ("config.yaml", "gpt.pth", "s2mel.pth")]
+    for path in required:
+        path.write_bytes(b"model")
+    python = tmp_path / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"python")
+    aux = [
+        checkpoint / "hf_cache" / "w2v-bert-2.0" / "config.json",
+        checkpoint / "hf_cache" / "w2v-bert-2.0" / "model.safetensors",
+        checkpoint / "hf_cache" / "semantic_codec_model.safetensors",
+        checkpoint / "hf_cache" / "campplus_cn_common.bin",
+        checkpoint / "hf_cache" / "bigvgan" / "config.json",
+        checkpoint / "hf_cache" / "bigvgan" / "bigvgan_generator.pt",
+    ]
+    for path in aux[:-1]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"model")
+
+    monkeypatch.setattr(tts_service, "_INDEX_TTS_PYTHON", str(python))
+    monkeypatch.setattr(tts_service, "INDEX_TTS_DIR", str(tmp_path))
+    monkeypatch.setattr(tts_service, "_CHECKPOINT_DIR", str(checkpoint))
+    monkeypatch.setattr(tts_service, "_REQUIRED_PATHS", [str(path) for path in required] + [
+        str(checkpoint / "qwen0.6bemo4-merge")
+    ])
+    monkeypatch.setattr(tts_service, "_REQUIRED_AUX_PATHS", [str(path) for path in aux])
+
+    ready, reason = tts_service._check_tts_runtime_ready()
+    assert ready is False
+    assert "bigvgan_generator.pt" in reason
+
+    aux[-1].parent.mkdir(parents=True, exist_ok=True)
+    aux[-1].write_bytes(b"model")
+    assert tts_service._check_tts_runtime_ready() == (True, "")
+
+
+def test_tts_device_status_uses_index_tts_runtime_not_host_torch(monkeypatch):
+    from services import tts_service
+
+    monkeypatch.setattr(tts_service, "_check_tts_runtime_ready", lambda: (True, ""))
+    monkeypatch.setattr(tts_service, "_index_tts_runtime_capabilities", lambda _: (
+        True, {"cuda": False, "mps": False}, "",
+    ))
+    monkeypatch.setattr(tts_service.shutil, "which", lambda _: "/usr/bin/ffmpeg")
+    monkeypatch.setenv("TTS_DEVICE", "auto")
+    assert tts_service.get_status() == {"available": True, "device": "cpu", "reason": ""}
+
+    monkeypatch.setenv("TTS_DEVICE", "mps")
+    status = tts_service.get_status()
+    assert status["available"] is False
+    assert status["device"] == "mps"
+    assert "無法使用 MPS" in status["reason"]
 
 
 def test_indextts_cpu_path_does_not_require_cuda_or_kernel_compiler(monkeypatch, tmp_path):

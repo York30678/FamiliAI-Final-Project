@@ -9,6 +9,7 @@ import urllib.request
 import urllib.error
 import mimetypes
 import shutil
+from functools import lru_cache
 
 INDEX_TTS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "external", "index-tts")
 WRAPPER_SCRIPT = os.path.join(os.path.dirname(__file__), "tts_wrapper.py")
@@ -30,6 +31,14 @@ _REQUIRED_PATHS = [
     os.path.join(_CHECKPOINT_DIR, "gpt.pth"),
     os.path.join(_CHECKPOINT_DIR, "s2mel.pth"),
     os.path.join(_CHECKPOINT_DIR, "qwen0.6bemo4-merge"),
+]
+_REQUIRED_AUX_PATHS = [
+    os.path.join(_CHECKPOINT_DIR, "hf_cache", "w2v-bert-2.0", "config.json"),
+    os.path.join(_CHECKPOINT_DIR, "hf_cache", "w2v-bert-2.0", "model.safetensors"),
+    os.path.join(_CHECKPOINT_DIR, "hf_cache", "semantic_codec_model.safetensors"),
+    os.path.join(_CHECKPOINT_DIR, "hf_cache", "campplus_cn_common.bin"),
+    os.path.join(_CHECKPOINT_DIR, "hf_cache", "bigvgan", "config.json"),
+    os.path.join(_CHECKPOINT_DIR, "hf_cache", "bigvgan", "bigvgan_generator.pt"),
 ]
 
 # 預設情緒向量（可直接在這裡改）。順序固定為：
@@ -240,10 +249,7 @@ _NINJA_CHECKED = False
 _TTS_SERVER_PROCESS: subprocess.Popen | None = None
 _TTS_SERVER_PORT = int(os.environ.get("TTS_SERVER_PORT", "8797"))
 
-if not _HAS_GPU:
-    print(f"[TTS Service] 可使用 CPU 聲音推論路徑（系統：{_SYSTEM}），模型仍需安裝。")
-else:
-    print(f"[TTS Service] ✅ GPU 環境就緒（系統：{_SYSTEM}）")
+print(f"[TTS Service] 實際裝置由 IndexTTS 專用環境檢查後選擇（系統：{_SYSTEM}）。")
 
 
 def _ensure_dirs():
@@ -318,7 +324,36 @@ def _check_tts_runtime_ready() -> tuple[bool, str]:
         )
         return False, f"缺少: {missing_names}。{hint}"
 
+    missing_aux = [path for path in _REQUIRED_AUX_PATHS if not os.path.isfile(path)]
+    if missing_aux:
+        missing_names = ", ".join(os.path.relpath(path, INDEX_TTS_DIR) for path in missing_aux)
+        return False, (
+            f"IndexTTS2 輔助模型尚未完整下載：{missing_names}。"
+            "請重新執行 `bash setup_macos.sh --voice`。"
+        )
+
     return True, ""
+
+
+@lru_cache(maxsize=4)
+def _index_tts_runtime_capabilities(python_path: str) -> tuple[bool, dict, str]:
+    probe = (
+        "import json, torch, indextts; "
+        "print(json.dumps({'cuda': torch.cuda.is_available(), "
+        "'mps': torch.backends.mps.is_available()}))"
+    )
+    try:
+        check = subprocess.run(
+            [python_path, "-c", probe], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        if check.returncode == 0:
+            capabilities = json.loads(check.stdout.strip().splitlines()[-1])
+            return True, capabilities, ""
+        return False, {}, (check.stderr or check.stdout or "unknown error").strip()
+    except Exception as error:
+        return False, {}, str(error)
 
 
 def get_status() -> dict:
@@ -326,17 +361,16 @@ def get_status() -> dict:
     if requested not in ("auto", "cpu", "cuda", "mps"):
         return {"available": False, "device": requested, "reason": "TTS_DEVICE 請設為 auto、cpu、cuda 或 mps。"}
     device = requested
-    if requested == "auto":
-        device = "cpu"
-        try:
-            import torch
-            if torch.cuda.is_available():
-                device = "cuda"
-            elif torch.backends.mps.is_available():
-                device = "mps"
-        except ImportError:
-            pass
     ready, reason = _check_tts_runtime_ready()
+    if ready:
+        runtime_ready, capabilities, capability_reason = _index_tts_runtime_capabilities(_INDEX_TTS_PYTHON)
+        if not runtime_ready:
+            ready, reason = False, f"IndexTTS 專用環境無法載入：{capability_reason[-300:]}"
+        elif requested == "auto":
+            device = "cuda" if capabilities["cuda"] else "mps" if capabilities["mps"] else "cpu"
+        elif requested in ("cuda", "mps") and not capabilities[requested]:
+            ready = False
+            reason = f"IndexTTS 專用環境無法使用 {requested.upper()}，請改用 TTS_DEVICE=cpu。"
     if ready and not shutil.which("ffmpeg"):
         ready, reason = False, "IndexTTS2 需要 FFmpeg，請先安裝。"
     return {"available": ready, "device": device, "reason": reason}

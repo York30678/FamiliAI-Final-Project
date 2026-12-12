@@ -1,13 +1,14 @@
 """FamiliAI photo conversations, confirmed memories and editable AI scenes."""
 
 import json
-import mimetypes
 import os
 from difflib import SequenceMatcher
+from io import BytesIO
 from pathlib import Path
 
 from google import genai
 from google.genai import types
+from PIL import Image, ImageOps
 
 MODEL = os.environ.get("GEMINI_CHAT_MODEL", "gemini-3.5-flash-lite")
 IMAGE_BACKEND = os.environ.get("IMAGE_BACKEND", "local")
@@ -29,9 +30,9 @@ def _get_client():
         _client = genai.Client(
             api_key=key,
             http_options=types.HttpOptions(
-                timeout=120000,
+                timeout=45000,
                 retry_options=types.HttpRetryOptions(
-                    attempts=3, initial_delay=1, max_delay=4,
+                    attempts=2, initial_delay=1, max_delay=2,
                     http_status_codes=[500, 502, 503, 504],
                 ),
             ),
@@ -60,8 +61,12 @@ def _json_response(prompt: str) -> dict:
 
 def _image_part(image_path: str):
     path = Path(image_path)
-    mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
-    return types.Part(inline_data=types.Blob(data=path.read_bytes(), mime_type=mime))
+    with Image.open(path) as source:
+        image = ImageOps.exif_transpose(source).convert("RGB")
+        image.thumbnail((1536, 1536), Image.Resampling.LANCZOS)
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=88, optimize=True)
+    return types.Part(inline_data=types.Blob(data=buffer.getvalue(), mime_type="image/jpeg"))
 
 
 def _build_chat_system_prompt(elder_data: dict, assistant_name: str | None = None) -> str:
