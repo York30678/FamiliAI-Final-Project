@@ -32,7 +32,7 @@
 - IndexTTS2 合成熟悉的聲音，SadTalker 讓授權肖像隨語音動口。影音模型尚未安裝時，介面顯示目前狀態並提供文字回覆。
 - 刪除一張照片或其對話時，相關記憶也會移除。
 
-## 在 M5 Pro Mac 啟動
+## 在 Mac 啟動
 
 請使用原生 Apple Silicon 終端機，先安裝 Git 與 [uv](https://docs.astral.sh/uv/getting-started/installation/)。取得原始碼後，進入專案資料夾執行以下指令。ZIP 解壓後也能使用，選配語音的安裝腳本會補下載固定版本的上游原始碼。
 
