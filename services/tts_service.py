@@ -338,7 +338,8 @@ def _check_tts_runtime_ready() -> tuple[bool, str]:
 @lru_cache(maxsize=4)
 def _index_tts_runtime_capabilities(python_path: str) -> tuple[bool, dict, str]:
     probe = (
-        "import json, torch, indextts; "
+        "import json, torch, cv2, torchaudio, librosa; "
+        "from indextts.infer_v2 import IndexTTS2; "
         "print(json.dumps({'cuda': torch.cuda.is_available(), "
         "'mps': torch.backends.mps.is_available()}))"
     )

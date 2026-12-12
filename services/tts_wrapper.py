@@ -45,7 +45,10 @@ def _create_tts():
         device=None if requested == "auto" else requested,
         use_fp16=has_gpu,
         use_cuda_kernel=has_gpu and os.getenv("TTS_CUDA_KERNEL", "0") == "1",
-        use_deepspeed=False
+        use_deepspeed=False,
+        # This app supplies an explicit emotion vector, never emotion-text guidance.
+        # Avoid loading the unused Qwen model alongside speech/image models on Mac.
+        use_qwen_emo=False,
     )
 
 

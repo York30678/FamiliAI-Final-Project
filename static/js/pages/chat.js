@@ -138,7 +138,7 @@ App.registerPage('chat', async (container, state, params) => {
     if (!media && !message.content) return;
     lastMedia = message;
     updateControls();
-    if (!autoPlay || paused) return;
+    if (!autoPlay || paused || recording) return;
     stopPlayback();
     if (!media) {
       if (!byId('deviceSpeech').checked || !window.speechSynthesis) return;
@@ -248,22 +248,28 @@ App.registerPage('chat', async (container, state, params) => {
           `/api/chat/history/${encodeURIComponent(elderId)}?photo_filename=${encodeURIComponent(photoFilename)}`,
           undefined, 'GET', 10000,
         );
+        if (disposed || selectedPhoto?.filename !== photoFilename) {
+          mediaPolls.delete(messageId); return;
+        }
         const updated = messages.find(item => item.id === messageId);
         if (!updated) { mediaPolls.delete(messageId); return; }
         const index = history.findIndex(item => item.id === messageId);
         const previous = index >= 0 ? history[index] : null;
         if (index >= 0) history[index] = updated;
-        if (updated.audio_url && !previous?.audio_url) playMessage(updated);
-        else if (updated.video_url && !previous?.video_url) playMessage(updated, false);
+        const latestReply = [...history].reverse().find(item => item.role === 'assistant'
+          && !item.image_url?.startsWith('/uploads/generated/'));
+        const isLatestReply = latestReply?.id === messageId;
+        if (isLatestReply && updated.audio_url && !previous?.audio_url) playMessage(updated, !busy);
+        else if (isLatestReply && updated.video_url && !previous?.video_url) playMessage(updated, false);
         if (!updated.media_pending) {
-          byId('mediaProgress').textContent = updated.media_warning || '';
-          if (!updated.audio_url && !updated.video_url && !updated.media_warning && byId('deviceSpeech').checked) {
-            playMessage(updated);
+          if (isLatestReply) byId('mediaProgress').textContent = updated.media_warning || '';
+          if (isLatestReply && !updated.audio_url && !updated.video_url && !updated.media_warning && byId('deviceSpeech').checked) {
+            playMessage(updated, !busy);
           }
           mediaPolls.delete(messageId);
           return;
         }
-        byId('mediaProgress').textContent = updated.audio_url
+        if (isLatestReply) byId('mediaProgress').textContent = updated.audio_url
           ? '語音已就緒，肖像影片仍在背景製作。'
           : '文字已就緒，語音或肖像影片正在背景製作；你可以繼續使用系統。';
       } catch (error) {
