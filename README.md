@@ -2,8 +2,6 @@
 
 陪獨居長者聊天的期末專題。家人可以設定熟悉的 AI 角色，長者自己選一張照片，聊照片裡的人與往事，並用說話的方式修正 AI 畫出的回憶場景。
 
-此版本延續 Group 4 的《FamiliAI — An AI Companion for Older Adults Living Alone》規劃，由 [morganho517/CV_report](https://github.com/morganho517/CV_report) 提供的專案 ZIP 修改而來。
-
 ## 完整 demo 的目前狀態
 
 照片聊天、Whisper 音訊辨識、本機生圖和局部修圖已在 Linux CPU 工作區實測。IndexTTS2 熟悉音色與 SadTalker 說話肖像已完成程式串接與模擬模型整合測試，仍需在錄影機器上用實際授權素材完成推論、播放和品質驗收。
