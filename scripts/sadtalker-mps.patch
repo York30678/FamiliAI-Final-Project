@@ -1,0 +1,264 @@
+diff --git a/.gitignore b/.gitignore
+index 73c66b6..e609513 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -122,6 +122,7 @@ celerybeat.pid
+ # Environments
+ .env
+ .venv
++.venv-mps/
+ env/
+ venv/
+ ENV/
+diff --git a/inference.py b/inference.py
+index a0b0079..fa5db13 100644
+--- a/inference.py
++++ b/inference.py
+@@ -138,6 +138,8 @@ if __name__ == '__main__':
+ 
+     if torch.cuda.is_available() and not args.cpu:
+         args.device = "cuda"
++    elif torch.backends.mps.is_available() and not args.cpu:
++        args.device = "mps"
+     else:
+         args.device = "cpu"
+ 
+diff --git a/src/face3d/util/my_awing_arch.py b/src/face3d/util/my_awing_arch.py
+index cd56561..308752f 100644
+--- a/src/face3d/util/my_awing_arch.py
++++ b/src/face3d/util/my_awing_arch.py
+@@ -15,7 +15,7 @@ def calculate_points(heatmaps):
+     indexes = np.argmax(heatline, axis=2)
+ 
+     preds = np.stack((indexes % W, indexes // W), axis=2)
+-    preds = preds.astype(np.float, copy=False)
++    preds = preds.astype(float, copy=False)
+ 
+     inr = indexes.ravel()
+ 
+diff --git a/src/face3d/util/preprocess.py b/src/face3d/util/preprocess.py
+index b77a3a4..9a38ed7 100644
+--- a/src/face3d/util/preprocess.py
++++ b/src/face3d/util/preprocess.py
+@@ -9,8 +9,7 @@ import os
+ from skimage import transform as trans
+ import torch
+ import warnings
+-warnings.filterwarnings("ignore", category=np.VisibleDeprecationWarning) 
+-warnings.filterwarnings("ignore", category=FutureWarning) 
++warnings.filterwarnings("ignore", category=FutureWarning)
+ 
+ 
+ # calculating least square problem for image alignment
+@@ -33,19 +32,22 @@ def POS(xp, x):
+     R2 = k[4:7]
+     sTx = k[3]
+     sTy = k[7]
+-    s = (np.linalg.norm(R1) + np.linalg.norm(R2))/2
+-    t = np.stack([sTx, sTy], axis=0)
++    s = float((np.linalg.norm(R1) + np.linalg.norm(R2))/2)
++    t = np.array([float(sTx.flat[0]), float(sTy.flat[0])])
+ 
+     return t, s
+     
+ # resize and crop images for face reconstruction
+ def resize_n_crop_img(img, lm, t, s, target_size=224., mask=None):
+     w0, h0 = img.size
+-    w = (w0*s).astype(np.int32)
+-    h = (h0*s).astype(np.int32)
+-    left = (w/2 - target_size/2 + float((t[0] - w0/2)*s)).astype(np.int32)
++    _s = float(np.asarray(s).flat[0])
++    w = int(np.round(w0 * _s))
++    h = int(np.round(h0 * _s))
++    _t0 = float(np.asarray(t[0]).flat[0])
++    _t1 = float(np.asarray(t[1]).flat[0])
++    left = int(np.round(w/2 - target_size/2 + (_t0 - w0/2) * _s))
+     right = left + target_size
+-    up = (h/2 - target_size/2 + float((h0/2 - t[1])*s)).astype(np.int32)
++    up = int(np.round(h/2 - target_size/2 + (h0/2 - _t1) * _s))
+     below = up + target_size
+ 
+     img = img.resize((w, h), resample=Image.BICUBIC)
+diff --git a/src/facerender/animate.py b/src/facerender/animate.py
+index 781f5a3..4f19d59 100644
+--- a/src/facerender/animate.py
++++ b/src/facerender/animate.py
+@@ -19,7 +19,6 @@ from src.facerender.modules.mapping import MappingNet
+ from src.facerender.modules.generator import OcclusionAwareGenerator, OcclusionAwareSPADEGenerator
+ from src.facerender.modules.make_animation import make_animation 
+ 
+-from pydub import AudioSegment 
+ from src.utils.face_enhancer import enhancer_generator_with_len, enhancer_list
+ from src.utils.paste_pic import paste_pic
+ from src.utils.videoio import save_video_with_watermark
+@@ -207,17 +206,25 @@ class AnimateFromCoeff():
+         av_path = os.path.join(video_save_dir, video_name)
+         return_path = av_path 
+         
+-        audio_path =  x['audio_path'] 
++        audio_path =  x['audio_path']
+         audio_name = os.path.splitext(os.path.split(audio_path)[-1])[0]
+         new_audio_path = os.path.join(video_save_dir, audio_name+'.wav')
+-        start_time = 0
+-        # cog will not keep the .mp3 filename
+-        sound = AudioSegment.from_file(audio_path)
+-        frames = frame_num 
+-        end_time = start_time + frames*1/25*1000
+-        word1=sound.set_frame_rate(16000)
+-        word = word1[start_time:end_time]
+-        word.export(new_audio_path, format="wav")
++        frames = frame_num
++        duration_sec = frames / 25.0
++        # Resample + trim audio to 16 kHz using scipy (avoids pydub/audioop dependency).
++        import numpy as _np
++        from scipy.io import wavfile as _wf
++        from scipy.signal import resample as _resample
++        _rate, _data = _wf.read(audio_path)
++        if _data.ndim > 1:
++            _data = _data.mean(axis=1)
++        _target_samples = int(duration_sec * _rate)
++        _data = _data[:_target_samples]
++        if _rate != 16000:
++            _new_len = int(len(_data) * 16000 / _rate)
++            _data = _resample(_data, _new_len).astype(_np.int16)
++            _rate = 16000
++        _wf.write(new_audio_path, _rate, _data.astype(_np.int16))
+ 
+         save_video_with_watermark(path, new_audio_path, av_path, watermark= False)
+         print(f'The generated video is named {video_save_dir}/{video_name}') 
+diff --git a/src/facerender/modules/dense_motion.py b/src/facerender/modules/dense_motion.py
+index a286ead..4ce08f4 100644
+--- a/src/facerender/modules/dense_motion.py
++++ b/src/facerender/modules/dense_motion.py
+@@ -33,7 +33,7 @@ class DenseMotionNetwork(nn.Module):
+ 
+     def create_sparse_motions(self, feature, kp_driving, kp_source):
+         bs, _, d, h, w = feature.shape
+-        identity_grid = make_coordinate_grid((d, h, w), type=kp_source['value'].type())
++        identity_grid = make_coordinate_grid((d, h, w), type=kp_source['value'])
+         identity_grid = identity_grid.view(1, 1, d, h, w, 3)
+         coordinate_grid = identity_grid - kp_driving['value'].view(bs, self.num_kp, 1, 1, 1, 3)
+         
+@@ -72,7 +72,7 @@ class DenseMotionNetwork(nn.Module):
+         heatmap = gaussian_driving - gaussian_source
+ 
+         # adding background feature
+-        zeros = torch.zeros(heatmap.shape[0], 1, spatial_size[0], spatial_size[1], spatial_size[2]).type(heatmap.type())
++        zeros = torch.zeros(heatmap.shape[0], 1, spatial_size[0], spatial_size[1], spatial_size[2], dtype=heatmap.dtype, device=heatmap.device)
+         heatmap = torch.cat([zeros, heatmap], dim=1)
+         heatmap = heatmap.unsqueeze(2)         # (bs, num_kp+1, 1, d, h, w)
+         return heatmap
+diff --git a/src/facerender/modules/keypoint_detector.py b/src/facerender/modules/keypoint_detector.py
+index 62a38a9..d840ad4 100644
+--- a/src/facerender/modules/keypoint_detector.py
++++ b/src/facerender/modules/keypoint_detector.py
+@@ -47,7 +47,7 @@ class KPDetector(nn.Module):
+         """
+         shape = heatmap.shape
+         heatmap = heatmap.unsqueeze(-1)
+-        grid = make_coordinate_grid(shape[2:], heatmap.type()).unsqueeze_(0).unsqueeze_(0)
++        grid = make_coordinate_grid(shape[2:], heatmap).unsqueeze_(0).unsqueeze_(0)
+         value = (heatmap * grid).sum(dim=(2, 3, 4))
+         kp = {'value': value}
+ 
+diff --git a/src/facerender/modules/util.py b/src/facerender/modules/util.py
+index b916dee..a5e36b2 100644
+--- a/src/facerender/modules/util.py
++++ b/src/facerender/modules/util.py
+@@ -15,7 +15,7 @@ def kp2gaussian(kp, spatial_size, kp_variance):
+     """
+     mean = kp['value']
+ 
+-    coordinate_grid = make_coordinate_grid(spatial_size, mean.type())
++    coordinate_grid = make_coordinate_grid(spatial_size, mean)
+     number_of_leading_dimensions = len(mean.shape) - 1
+     shape = (1,) * number_of_leading_dimensions + coordinate_grid.shape
+     coordinate_grid = coordinate_grid.view(*shape)
+@@ -32,13 +32,23 @@ def kp2gaussian(kp, spatial_size, kp_variance):
+ 
+     return out
+ 
++def _ref_to_device_dtype(type_or_tensor):
++    """Return (device, dtype) from either a type string or a tensor reference."""
++    if isinstance(type_or_tensor, torch.Tensor):
++        return type_or_tensor.device, type_or_tensor.dtype
++    # Legacy string path: works for cpu / cuda but not mps.
++    tmp = torch.tensor(0).type(type_or_tensor)
++    return tmp.device, tmp.dtype
++
++
+ def make_coordinate_grid_2d(spatial_size, type):
+     """
+     Create a meshgrid [-1,1] x [-1,1] of given spatial_size.
+     """
++    device, dtype = _ref_to_device_dtype(type)
+     h, w = spatial_size
+-    x = torch.arange(w).type(type)
+-    y = torch.arange(h).type(type)
++    x = torch.arange(w, dtype=dtype, device=device)
++    y = torch.arange(h, dtype=dtype, device=device)
+ 
+     x = (2 * (x / (w - 1)) - 1)
+     y = (2 * (y / (h - 1)) - 1)
+@@ -52,10 +62,11 @@ def make_coordinate_grid_2d(spatial_size, type):
+ 
+ 
+ def make_coordinate_grid(spatial_size, type):
++    device, dtype = _ref_to_device_dtype(type)
+     d, h, w = spatial_size
+-    x = torch.arange(w).type(type)
+-    y = torch.arange(h).type(type)
+-    z = torch.arange(d).type(type)
++    x = torch.arange(w, dtype=dtype, device=device)
++    y = torch.arange(h, dtype=dtype, device=device)
++    z = torch.arange(d, dtype=dtype, device=device)
+ 
+     x = (2 * (x / (w - 1)) - 1)
+     y = (2 * (y / (h - 1)) - 1)
+diff --git a/src/utils/croper.py b/src/utils/croper.py
+index 3d9a0ac..fb1045c 100644
+--- a/src/utils/croper.py
++++ b/src/utils/croper.py
+@@ -128,7 +128,7 @@ class Preprocesser:
+         lm = self.get_landmark(img_np)
+ 
+         if lm is None:
+-            raise 'can not detect the landmark from source image'
++            raise RuntimeError('can not detect the landmark from source image')
+         rsize, crop, quad = self.align_face(img=Image.fromarray(img_np), lm=lm, output_size=xsize)
+         clx, cly, crx, cry = crop
+         lx, ly, rx, ry = quad
+diff --git a/src/utils/face_enhancer.py b/src/utils/face_enhancer.py
+index 15851a1..e9a869c 100644
+--- a/src/utils/face_enhancer.py
++++ b/src/utils/face_enhancer.py
+@@ -1,7 +1,5 @@
+ import os
+-import torch 
+-
+-from gfpgan import GFPGANer
++import torch
+ 
+ from tqdm import tqdm
+ 
+@@ -100,6 +98,7 @@ def enhancer_generator_no_len(images, method='gfpgan', bg_upsampler='realesrgan'
+         # download pre-trained models from url
+         model_path = url
+ 
++    from gfpgan import GFPGANer
+     restorer = GFPGANer(
+         model_path=model_path,
+         upscale=2,
+diff --git a/src/utils/preprocess.py b/src/utils/preprocess.py
+index 0f784e6..47d68a8 100644
+--- a/src/utils/preprocess.py
++++ b/src/utils/preprocess.py
+@@ -145,7 +145,7 @@ class CropAndExtract():
+ 
+                 trans_params, im1, lm1, _ = align_img(frame, lm1, self.lm3d_std)
+  
+-                trans_params = np.array([float(item) for item in np.hsplit(trans_params, 5)]).astype(np.float32)
++                trans_params = np.array([float(np.asarray(item).flat[0]) for item in np.hsplit(trans_params, 5)], dtype=np.float32)
+                 im_t = torch.tensor(np.array(im1)/255., dtype=torch.float32).permute(2, 0, 1).to(self.device).unsqueeze(0)
+                 
+                 with torch.no_grad():

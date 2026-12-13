@@ -6,6 +6,3 @@ opencv-python==4.8.1.78
 gradio==3.50.2
 setuptools<81
 av<17
-torch==2.0.1
-torchvision==0.15.2
-torchaudio==2.0.2

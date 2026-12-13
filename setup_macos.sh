@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FamiliAI setup for Apple Silicon. --full installs voice and CPU portrait models.
+# FamiliAI setup for Apple Silicon. --full installs voice and SadTalker models.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
@@ -15,7 +15,7 @@ if [[ ! -f .env ]]; then
 fi
 case "${1:-}" in
     --full|--video)
-        uv run --extra speech --extra local-images python scripts/setup_models.py --video --video-device cpu ;;
+        uv run --extra speech --extra local-images python scripts/setup_models.py --video --video-device auto ;;
     --voice)
         uv run --extra speech --extra local-images python scripts/setup_models.py --voice ;;
     "")

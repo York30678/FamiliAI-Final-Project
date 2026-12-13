@@ -76,12 +76,21 @@ def _synthesize_with_tts(
 ):
     print(f"Synthesizing: '{text}' using {spk_audio_prompt}")
 
+    # IndexTTS2's Chinese tokenizer expects Simplified Chinese. Keep the
+    # original Traditional Chinese in chat history and convert only its audio
+    # input so common Traditional characters do not become unknown tokens.
+    try:
+        from opencc import OpenCC
+        model_text = OpenCC("t2s").convert(text)
+    except ImportError:
+        model_text = text
+
     generation_config = generation_config or {}
 
     try:
         tts.infer(
             spk_audio_prompt=spk_audio_prompt,
-            text=text,
+            text=model_text,
             output_path=output_path,
             emo_vector=emo_vector,
             emo_alpha=emo_alpha,

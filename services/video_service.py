@@ -139,10 +139,10 @@ def _generate_via_sadtalker_server(
 
 
 def _check_gpu() -> bool:
-    """檢查是否有 CUDA GPU 可用"""
+    """檢查 CUDA 或 Apple MPS GPU 是否可用。"""
     try:
         import torch
-        return torch.cuda.is_available()
+        return torch.cuda.is_available() or torch.backends.mps.is_available()
     except ImportError:
         return False
 
@@ -163,9 +163,11 @@ def _find_python() -> str:
             if os.path.isfile(candidate):
                 return candidate
     executable = os.path.join("Scripts", "python.exe") if platform.system() == "Windows" else os.path.join("bin", "python")
-    local_python = os.path.join(SADTALKER_DIR, ".venv", executable)
-    if os.path.isfile(local_python):
-        return local_python
+    env_names = (".venv-mps", ".venv") if platform.system() == "Darwin" else (".venv",)
+    for env_name in env_names:
+        local_python = os.path.join(SADTALKER_DIR, env_name, executable)
+        if os.path.isfile(local_python):
+            return local_python
     if os.getenv("CONDA_PREFIX"):
         candidate = os.path.join(os.environ["CONDA_PREFIX"], executable)
         if os.path.isfile(candidate):
@@ -174,12 +176,18 @@ def _find_python() -> str:
 
 
 @lru_cache(maxsize=8)
-def _python_has_sadtalker_deps(python_path: str) -> tuple[bool, str, bool]:
+def _python_has_sadtalker_deps(python_path: str) -> tuple[bool, str, dict]:
     probe = (
-        "import json, cv2, torch, basicsr, facexlib, safetensors, scipy, librosa; "
+        "import json, sys, types, cv2, torch; "
+        "from torchvision.transforms import functional as tv_functional; "
+        "tv_compat = types.ModuleType('torchvision.transforms.functional_tensor'); "
+        "tv_compat.rgb_to_grayscale = tv_functional.rgb_to_grayscale; "
+        "sys.modules.setdefault('torchvision.transforms.functional_tensor', tv_compat); "
+        "import basicsr, facexlib, safetensors, scipy, librosa; "
         "from PIL import Image; "
         "assert hasattr(Image, 'ANTIALIAS'), 'SadTalker requires Pillow<10'; "
-        "print(json.dumps({'cuda': torch.cuda.is_available()}))"
+        "print(json.dumps({'cuda': torch.cuda.is_available(), "
+        "'mps': torch.backends.mps.is_available()}))"
     )
     try:
         check = subprocess.run(
@@ -189,16 +197,16 @@ def _python_has_sadtalker_deps(python_path: str) -> tuple[bool, str, bool]:
         )
         if check.returncode == 0:
             capabilities = json.loads(check.stdout.strip().splitlines()[-1])
-            return True, "", capabilities["cuda"]
-        return False, (check.stderr or check.stdout or "unknown error").strip(), False
+            return True, "", capabilities
+        return False, (check.stderr or check.stdout or "unknown error").strip(), {}
     except Exception as error:
-        return False, f"無法檢查依賴：{error}", False
+        return False, f"無法檢查依賴：{error}", {}
 
 
 def get_status() -> dict:
     requested = os.getenv("SADTALKER_DEVICE", "auto").lower()
-    if requested not in ("auto", "cpu", "cuda"):
-        return {"available": False, "device": requested, "reason": "SADTALKER_DEVICE 請設為 auto、cpu 或 cuda。"}
+    if requested not in ("auto", "cpu", "cuda", "mps"):
+        return {"available": False, "device": requested, "reason": "SADTALKER_DEVICE 請設為 auto、cpu、cuda 或 mps。"}
     required = [
         "inference.py",
         "checkpoints/SadTalker_V0.0.2_256.safetensors",
@@ -212,10 +220,11 @@ def get_status() -> dict:
     if not shutil.which("ffmpeg"):
         return {"available": False, "device": requested, "reason": "SadTalker 需要 FFmpeg，請先安裝。"}
     python_path = _find_python()
-    ready, reason, cuda_available = _python_has_sadtalker_deps(python_path)
-    device = ("cuda" if cuda_available else "cpu") if requested == "auto" else requested
-    if device == "cuda" and not cuda_available:
-        ready, reason = False, "此 SadTalker 環境無法使用 CUDA，可將 SADTALKER_DEVICE 設為 cpu。"
+    ready, reason, capabilities = _python_has_sadtalker_deps(python_path)
+    device = ("cuda" if capabilities.get("cuda") else "mps" if capabilities.get("mps") else "cpu") if requested == "auto" else requested
+    if device in ("cuda", "mps") and not capabilities.get(device, False):
+        ready = False
+        reason = f"此 SadTalker 環境無法使用 {device.upper()}；請確認專用 PyTorch 環境已安裝且可見 GPU。"
     return {"available": ready, "device": device, "python": python_path,
             "reason": "" if ready else "SadTalker 的獨立 Python 環境未就緒：" + reason[-300:]}
 
@@ -226,7 +235,7 @@ def generate_video(
     use_persistent: bool | None = None,
     avatar_image_path: str | None = None,
 ) -> str | None:
-    """Generate a talking portrait using a configured CUDA or CPU runtime."""
+    """Generate a talking portrait using the configured CPU, CUDA or MPS runtime."""
     status = get_status()
     if not status["available"]:
         print(f"[Video Service] {status['reason']}")
@@ -242,6 +251,8 @@ def generate_video(
     env = os.environ.copy()
     env["SADTALKER_DEVICE"] = status["device"]
     env["PYTHONIOENCODING"] = "utf-8"
+    if status["device"] == "mps":
+        env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
     selected_batch = _resolve_batch_size(batch_size)
     try:
         with tempfile.TemporaryDirectory(prefix="portrait_", dir=GENERATED_DIR) as work:

@@ -24,6 +24,20 @@ SADTALKER_DIR = _prepare_runtime()
 
 
 def _load_sadtalker_modules():
+    # BasicSR still imports this helper from an old TorchVision module path.
+    # TorchVision 0.17+ moved it into `transforms.functional` and removed the
+    # old module, so provide the one-function compatibility module before
+    # SadTalker imports BasicSR.
+    try:
+        importlib.import_module("torchvision.transforms.functional_tensor")
+    except ModuleNotFoundError:
+        import types
+        from torchvision.transforms import functional
+
+        compatibility = types.ModuleType("torchvision.transforms.functional_tensor")
+        compatibility.rgb_to_grayscale = functional.rgb_to_grayscale
+        sys.modules["torchvision.transforms.functional_tensor"] = compatibility
+
     preprocess_mod = importlib.import_module("src.utils.preprocess")
     audio2coeff_mod = importlib.import_module("src.test_audio2coeff")
     animate_mod = importlib.import_module("src.facerender.animate")
@@ -44,9 +58,13 @@ class SadTalkerRuntime:
     def __init__(self):
         import torch
         requested = os.getenv("SADTALKER_DEVICE", "auto")
-        device = ("cuda" if torch.cuda.is_available() else "cpu") if requested == "auto" else requested
-        if device not in ("cpu", "cuda"):
-            raise ValueError("SADTALKER_DEVICE must be auto, cpu or cuda")
+        device = (
+            "cuda" if torch.cuda.is_available()
+            else "mps" if torch.backends.mps.is_available()
+            else "cpu"
+        ) if requested == "auto" else requested
+        if device not in ("cpu", "cuda", "mps"):
+            raise ValueError("SADTALKER_DEVICE must be auto, cpu, cuda or mps")
         self.device = device
         modules = _load_sadtalker_modules()
         self.get_data = modules["get_data"]

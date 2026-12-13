@@ -64,6 +64,7 @@ def install_voice():
     # NumPy 1. Replace that wheel inside this dedicated runtime without touching
     # upstream source or lock files. Do not re-sync it before downloading weights.
     run("uv", "pip", "install", "--python", python, "--no-deps", "opencv-python==4.11.0.86")
+    run("uv", "pip", "install", "--python", python, "opencc-python-reimplemented==0.1.7")
     old_disable_xet = os.environ.get("HF_HUB_DISABLE_XET")
     os.environ["HF_HUB_DISABLE_XET"] = "1"
     try:
@@ -84,10 +85,35 @@ def install_voice():
 
 def install_video(device):
     folder = module_source("SadTalker")
-    run("uv", "venv", "--python", "3.10", folder / ".venv")
-    python = folder / ".venv" / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
-    torch_command = ["uv", "pip", "install", "--python", python,
-                     "torch==2.0.1", "torchvision==0.15.2", "torchaudio==2.0.2"]
+    is_macos = platform.system() == "Darwin"
+    if is_macos:
+        # Keep this compatibility patch until upstream includes the MPS changes.
+        patch_file = ROOT / "scripts" / "sadtalker-mps.patch"
+        reverse_check = subprocess.run(
+            ["git", "apply", "--reverse", "--check", str(patch_file)],
+            cwd=folder, capture_output=True, text=True,
+        )
+        if reverse_check.returncode != 0:
+            forward_check = subprocess.run(
+                ["git", "apply", "--check", str(patch_file)],
+                cwd=folder, capture_output=True, text=True,
+            )
+            if forward_check.returncode != 0:
+                raise RuntimeError(
+                    "無法套用 SadTalker 的 Apple MPS 相容補丁："
+                    + (forward_check.stderr or forward_check.stdout).strip()
+                )
+            run("git", "-C", folder, "apply", patch_file)
+    env_dir = folder / (".venv-mps" if is_macos else ".venv")
+    run("uv", "venv", "--python", "3.10", env_dir)
+    python = env_dir / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
+    if device == "mps" and platform.system() != "Darwin":
+        raise RuntimeError("SADTALKER_DEVICE=mps 只適用於 Apple Silicon macOS。")
+    torch_versions = (
+        ("torch==2.8.0", "torchvision==0.23.0", "torchaudio==2.8.0")
+        if is_macos else ("torch==2.0.1", "torchvision==0.15.2", "torchaudio==2.0.2")
+    )
+    torch_command = ["uv", "pip", "install", "--python", python, *torch_versions]
     if platform.system() != "Darwin":
         if device == "auto":
             import torch
@@ -95,9 +121,9 @@ def install_video(device):
         index = "https://download.pytorch.org/whl/cu118" if device == "cuda" else "https://download.pytorch.org/whl/cpu"
         torch_command.extend(["--index-url", index])
     elif device == "cuda":
-        raise RuntimeError("macOS 的 SadTalker 使用 CPU，請選擇 auto 或 cpu。")
+        raise RuntimeError("macOS 的 SadTalker 不支援 CUDA，請選擇 auto、mps 或 cpu。")
     run(*torch_command)
-    run("uv", "pip", "install", "--python", python, "setuptools<81", "wheel",
+    run("uv", "pip", "install", "--python", python, "setuptools<81", "wheel", "Cython<3",
         "numpy==1.23.4", "Pillow==9.5.0")
     run("uv", "pip", "install", "--python", python, "--no-build-isolation",
         "--overrides", ROOT / "scripts" / "sadtalker-overrides.txt", "-r", folder / "requirements.txt")
@@ -109,7 +135,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--voice", action="store_true")
     parser.add_argument("--video", action="store_true")
-    parser.add_argument("--video-device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--video-device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     args = parser.parse_args()
     if not (args.voice or args.video):
         parser.error("請指定 --voice 或 --video")

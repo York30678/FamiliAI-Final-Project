@@ -88,29 +88,51 @@ def _attach_reply_media(elder_id, message_id, filename, *, audio_url=None, video
 
 def _generate_reply_media(app, elder_id, message_id, filename, text):
     audio_url = video_url = None
+    audio_attached = video_attached = False
     error_message = None
     with app.app_context():
         try:
             config = data_service.get_assistant_config(elder_id) or {}
             if not config.get("consent_granted") or not config.get("voice_sample_audio_path"):
                 return
-            audio_url, video_url = _media(elder_id, text, enabled=True)
+            audio_url = tts_service.generate_voice(
+                text, speaker_sample_path=config["voice_sample_audio_path"],
+            )
             if not audio_url:
                 error_message = "熟悉聲音未產生，請檢查 IndexTTS2 環境與聲音樣本。"
-            elif config.get("avatar_image_path") and not video_url:
-                error_message = "說話肖像影片未產生；語音仍可播放。"
-            if audio_url or video_url:
-                if not _attach_reply_media(
-                    elder_id, message_id, filename, audio_url=audio_url, video_url=video_url,
-                ):
-                    _discard_generated_media(audio_url, video_url)
-                    audio_url = video_url = None
-                    return
+                return
+            if not _attach_reply_media(elder_id, message_id, filename, audio_url=audio_url):
+                _discard_generated_media(audio_url)
+                audio_url = None
+                return
+            audio_attached = True
+
+            if config.get("avatar_image_path"):
+                try:
+                    video_url = video_service.generate_video(
+                        audio_url, avatar_image_path=config["avatar_image_path"],
+                    )
+                except Exception:
+                    app.logger.exception("Companion portrait video generation failed")
+                if video_url:
+                    if not _attach_reply_media(elder_id, message_id, filename, video_url=video_url):
+                        _discard_generated_media(video_url)
+                        video_url = None
+                        return
+                    video_attached = True
+                else:
+                    error_message = "說話肖像影片未產生；語音仍可播放。"
         except Exception:
-            error_message = "語音或肖像影片未能產生；文字回覆已保留。"
+            error_message = (
+                "說話肖像影片未能產生；語音仍可播放。"
+                if audio_attached else "熟悉聲音未能產生；文字回覆已保留。"
+            )
             app.logger.exception("Companion media generation failed")
-            _discard_generated_media(audio_url, video_url)
         finally:
+            if audio_url and not audio_attached:
+                _discard_generated_media(audio_url)
+            if video_url and not video_attached:
+                _discard_generated_media(video_url)
             with _MEDIA_STATE_LOCK:
                 _PENDING_MEDIA.discard(message_id)
                 if error_message:
@@ -315,12 +337,13 @@ def _deferred_scene(elder_id, filename, snapshot, correction=None):
 
 @chat_bp.route("/api/chat/init", methods=["POST"])
 def init_chat():
+    payload = request.get_json(silent=True) or {}
     config = data_service.get_assistant_config(g.elder["id"])
     greeting = (
         f"{g.elder['name']}您好，我是 AI 陪伴者{config['assistant_name']}。"
         "請在右邊的相簿，選一張您想聊的照片。"
     )
-    audio, video = _media(g.elder["id"], greeting)
+    audio, video = _media(g.elder["id"], greeting, enabled=payload.get("tts_enabled", True))
     return jsonify(message={"role": "assistant", "content": greeting,
                             "audio_url": audio, "video_url": video})
 
@@ -349,6 +372,7 @@ def photo_opening():
         return jsonify(message=_with_media_state([history[-1]])[0], resumed=True)
     message = _save_reply(
         elder_id, reply, filename, image_url=f"/uploads/photos/{filename}",
+        enabled=(request.get_json(silent=True) or {}).get("tts_enabled", True),
     )
     return jsonify(message=message)
 

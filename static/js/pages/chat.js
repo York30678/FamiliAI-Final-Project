@@ -132,6 +132,9 @@ App.registerPage('chat', async (container, state, params) => {
     if (speechOutput) window.speechSynthesis.cancel();
     speechOutput = null;
   }
+  function shouldGenerateServerVoice() {
+    return !byId('deviceSpeech').checked || !window.speechSynthesis;
+  }
   function playMessage(message, autoPlay = true) {
     if (disposed || !message) return;
     const media = message.video_url || message.audio_url;
@@ -306,7 +309,10 @@ App.registerPage('chat', async (container, state, params) => {
       }
       if (!history.length && capabilities?.gemini_configured) {
         status.textContent = 'AI 正在看照片…';
-        const response = await request('/api/chat/photo-opening', { elder_id: elderId, photo_filename: photo.filename });
+        const response = await request('/api/chat/photo-opening', {
+          elder_id: elderId, photo_filename: photo.filename,
+          tts_enabled: shouldGenerateServerVoice(),
+        });
         if (!disposed) applyResponse(response);
       }
       idleStatus();
@@ -336,7 +342,10 @@ App.registerPage('chat', async (container, state, params) => {
     if (!text.trim() || !selectedPhoto || busy || paused) return;
     stopPlayback(); setBusy(true, 'AI 正在回應…');
     try {
-      const response = await request('/api/chat', { elder_id: elderId, photo_filename: selectedPhoto.filename, message: text.trim(), defer_image: true });
+      const response = await request('/api/chat', {
+        elder_id: elderId, photo_filename: selectedPhoto.filename, message: text.trim(),
+        defer_image: true, tts_enabled: shouldGenerateServerVoice(),
+      });
       if (disposed) return;
       history.push({ role: 'user', content: text.trim() });
       byId('chatInput').value = '';
