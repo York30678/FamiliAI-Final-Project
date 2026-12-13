@@ -1,5 +1,7 @@
 # FamiliAI
 
+English version: [README_EN.md](README_EN.md)
+
 陪獨居長者聊天的期末專題。家人可以設定熟悉的 AI 角色，長者自己選一張照片，聊照片裡的人與往事，並用說話的方式修正 AI 畫出的回憶場景。
 
 ## 完整 demo 的目前狀態
