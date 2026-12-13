@@ -12,7 +12,7 @@ The table below summarizes the current implementation and test results.
 | --- | --- |
 | Choose a photo and start a conversation about visible details | Tested with the current prototype |
 | Configure the companion's name, relationship, speaking style, and consent | Interface and API tested |
-| Speech input with Whisper | Audio-file upload, upload API, and a physical-microphone end-to-end flow tested |
+| Speech input with Whisper | Audio-file upload, upload API, and Chrome physical-microphone flow tested; Safari device recording remains untested |
 | Save confirmed people, events, and relationships for later conversations | Storage and cross-photo memory regression tests completed |
 | Generate and update an AI memory scene | Local Stable Diffusion inpainting tested; edit quality can vary |
 | Synthesize a familiar voice | IndexTTS2 produced a WAV on an Apple Silicon Mac using a synthetic test voice |
@@ -126,6 +126,7 @@ uv run --extra speech --extra local-images --extra gpu app.py
 ~~~
 
 NVIDIA CUDA requires a compatible driver and PyTorch build. CPU use is also available.
+The installation path is provided, but the complete IndexTTS2 and SadTalker workflow has not been validated on a Linux target machine.
 
 ### Windows
 
@@ -178,11 +179,12 @@ Manual checks recorded in the project include Gemini photo opening and chat, mem
 
 One Linux CPU inpainting example took about 4 minutes 35 seconds at 20 steps. In that example, the model changed the left person's plain shirt to a floral shirt and preserved the other person's blue clothing and the background outside the edit area. This is a result from one example, not a guarantee that every requested edit will be precise.
 
-The following measurements are still outstanding:
+The following checks are still outstanding:
 
+- Older-adult and family trials, and comparison with other image-editing methods (no results are recorded in this project yet).
 - Similarity of a synthesized voice to an authorized family voice.
 - Lip-sync measurements.
-- Safari microphone recording on a real device.
+- Safari microphone recording on a real device. The physical-microphone flow has been tested in Chrome.
 
 ## Run the Regression Tests
 

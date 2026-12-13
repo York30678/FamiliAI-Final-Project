@@ -1,6 +1,6 @@
 # Apple Silicon Mac 完整影音驗收
 
-適用於原生 arm64 終端機。M5 Pro／24GB 的實際推論與流暢度尚待實機確認；雲端 Linux 的結果不能代表 Mac 的效能。
+適用於原生 arm64 終端機。M5 Pro／24GB 已用 MPS 實測本機生圖、IndexTTS2 與 SadTalker；合成語音及肖像測試的影音生成不是即時互動，也不能代替真實家人音色與嘴型品質評估。其他 Mac 的實際速度仍需在目標機器驗收；雲端 Linux 的結果不能代表 Mac 效能。
 
 ## 安裝與設定
 
@@ -20,14 +20,14 @@ TTS_DEVICE=mps
 PYTORCH_ENABLE_MPS_FALLBACK=1
 TTS_CUDA_KERNEL=0
 TTS_PERSISTENT=1
-SADTALKER_DEVICE=cpu
+SADTALKER_DEVICE=mps
 SADTALKER_PERSISTENT=1
 SADTALKER_BATCH_SIZE=1
 ```
 
-IndexTTS2 使用 MPS float32，停用這個系統沒有用到的 Qwen 情緒文字模型，降低記憶體占用。SadTalker 使用 CPU、256px 肖像；目前沒有經本專案驗證的 SadTalker MPS 路徑。常駐模式省去每輪重新載入模型的時間，但會持續占用記憶體。
+IndexTTS2 使用 MPS float32，停用這個系統沒有用到的 Qwen 情緒文字模型，降低記憶體占用。SadTalker 使用 MPS、256px 肖像；M5 Pro 已產生可播放影片，單次 5.36 秒測試影片約需 50 秒，不能視為即時互動。常駐模式省去每輪重新載入模型的時間，但會持續占用記憶體。
 
-如果出現 MPS 不支援算子或推論錯誤，先退出主程式及其影音子程序，再將 `TTS_DEVICE=cpu` 重啟測試。CPU 通常較慢，不能視為即時互動保證。若記憶體壓力過高，可改 `SADTALKER_PERSISTENT=0`，代價是每輪需重新載入。不要停用 macOS 的記憶體保護限制。
+如果出現 MPS 不支援算子或推論錯誤，先退出主程式及其影音子程序，再將 `TTS_DEVICE=cpu`、`SADTALKER_DEVICE=cpu` 重啟測試。CPU 通常較慢，不能視為即時互動保證。若記憶體壓力過高，可改 `SADTALKER_PERSISTENT=0`，代價是每輪需重新載入。不要停用 macOS 的記憶體保護限制。
 
 ## 先檢查環境，再測真正的輸出
 
@@ -50,11 +50,11 @@ uv run --extra speech --extra local-images python scripts/check_models.py --elde
 ## 錄影前的操作順序
 
 1. 選照片，等待 AI 開場；確認字幕與背景影音提示。
-2. 用實體麥克風說明人物和往事，確認轉錄與回覆。
+2. 用實體麥克風說明人物和往事，確認轉錄與回覆。Chrome 實體麥克風流程已測；Safari 實體錄音仍待驗收。
 3. 等待熟悉聲音與影片製作完成，播放並確認對嘴。
 4. 按「畫出場景」；生成期間繼續聊天，確認頁面仍能操作。
 5. 說出修改內容，再按「更新場景」，確認其他細節保留。目前版本由按鈕啟動生圖與修圖，避免每輪聊天都排入長時間圖片工作。
 6. 圖片或影音生成時測試暫停、切換照片、離開頁面及刪除對話。
 7. 記錄首次與第二次影音生成時間、記憶體壓力。首次載入時間不可混同後續每輪時間。
 
-若 Mac CPU 的 SadTalker 耗時仍不適合錄影節奏，可將整個後端與模型搬到相容的 NVIDIA Windows／Linux 電腦，Mac 使用瀏覽器操作。跨機麥克風需要 HTTPS 或 localhost 通道，屆時需另行配置與驗收。
+若 Mac MPS 的 SadTalker 耗時不適合錄影節奏，可先以 CPU 實測比較，或將整個後端與模型搬到相容的 NVIDIA Windows／Linux 電腦，Mac 使用瀏覽器操作。跨機麥克風需要 HTTPS 或 localhost 通道，屆時需另行配置與驗收。
