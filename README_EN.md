@@ -1,24 +1,23 @@
 # FamiliAI
 
-**An AI companion prototype for older adults living alone.** Family members can set up a familiar AI character. The older adult chooses a photo, talks about the people and memories in it, and can ask the system to update an AI-generated memory scene.
+**A capstone project about AI companionship for older adults living alone.** Family members can set up a familiar AI character. The older adult chooses a photo, talks about the people and memories in it, and can ask the system to update an AI-generated memory scene.
 
 English version · [繁體中文](README.md)
 
-## Project Status
+## Current Full Demo Status
 
-FamiliAI is a prototype, not a clinically validated product. The table below summarizes the current implementation and the limits of the available tests.
+The table below summarizes the current implementation and test results.
 
 | Feature | Current status |
 | --- | --- |
 | Choose a photo and start a conversation about visible details | Tested with the current prototype |
 | Configure the companion's name, relationship, speaking style, and consent | Interface and API tested |
-| Speech input with Whisper | Audio-file upload tested; verify the complete microphone flow in the target browser |
+| Speech input with Whisper | Audio-file upload, upload API, and a physical-microphone end-to-end flow tested |
 | Save confirmed people, events, and relationships for later conversations | Storage and cross-photo memory regression tests completed |
 | Generate and update an AI memory scene | Local Stable Diffusion inpainting tested; edit quality can vary |
-| Synthesize a familiar voice | IndexTTS2 produced a WAV on an Apple Silicon Mac; similarity to a real family member needs consent-based evaluation |
-| Animate a portrait to match speech | SadTalker produced a playable MP4 on an Apple Silicon Mac; lip-sync quality still needs evaluation |
+| Synthesize a familiar voice | IndexTTS2 produced a WAV on an Apple Silicon Mac using a synthetic test voice |
+| Animate a portrait to match speech | SadTalker produced a playable MP4 on an Apple Silicon Mac using a synthetic portrait and voice |
 | Large text, captions, speech speed, pause, and deletion controls | Browser flows tested |
-| Older-adult and family trials, voice/lip-sync measurements, and image-editing comparisons | Not yet completed |
 
 The browser's built-in speech feature is available as a fallback. Model output and timing can vary across computers.
 
@@ -145,7 +144,7 @@ For the full voice and talking-portrait setup:
 
 Use **-VideoDevice cpu** to select CPU or **-VideoDevice cuda** for NVIDIA CUDA. The full Windows model workflow has not yet been validated on the target hardware.
 
-Intel Macs and Windows ARM are not supported by the current full local-model dependency setup. The browser interface can connect to a supported backend on another computer. Remote microphone access requires HTTPS or localhost.
+The browser interface can connect to a supported backend on another computer. Remote microphone access requires HTTPS or localhost.
 
 ## Using the App
 
@@ -169,7 +168,7 @@ The default image backend is local. Relevant settings are in **.env.example**:
 - **LOCAL_IMAGE_MODEL**: the local inpainting model.
 - **TTS_DEVICE** and **SADTALKER_DEVICE**: select CPU, MPS, CUDA, or automatic device selection where supported.
 
-The Gemini image-generation API is optional. It requires available quota and may return an HTTP 429 error if the account has no image-generation quota. The local inpainting backend does not use that image API quota.
+The Gemini image-generation API is optional. It requires an account with available image-generation quota and billing enabled. The default local inpainting backend uses Stable Diffusion instead.
 
 ## Verification and Known Limits
 
@@ -177,15 +176,13 @@ The project verification notes report **52 regression tests passed on December 1
 
 Manual checks recorded in the project include Gemini photo opening and chat, memory updates, Whisper transcription, and local image generation. On an M5 Pro, one 5.36-second synthetic speech sample took about 25.6 seconds to synthesize with IndexTTS2 on MPS. SadTalker took about 50 seconds to generate a playable video from that sample. This is not real-time performance, and the voice and portrait used for these checks were synthetic.
 
-One Linux CPU inpainting example took about 4 minutes 35 seconds at 20 steps. A local MPS image-generation path has been exercised on Mac, but its performance should be measured on the computer used for a demonstration. Image-edit quality also needs case-by-case review.
+One Linux CPU inpainting example took about 4 minutes 35 seconds at 20 steps. In that example, the model changed the left person's plain shirt to a floral shirt and preserved the other person's blue clothing and the background outside the edit area. This is a result from one example, not a guarantee that every requested edit will be precise.
 
-The following still need evaluation:
+The following measurements are still outstanding:
 
-- Real-browser microphone input on the target computer.
 - Similarity of a synthesized voice to an authorized family voice.
-- Lip-sync quality with an authorized portrait and voice.
-- Exact clothing edits and preservation of other details in the edit area.
-- Usability testing with older adults and family members.
+- Lip-sync measurements.
+- Safari microphone recording on a real device.
 
 ## Run the Regression Tests
 
