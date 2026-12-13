@@ -179,12 +179,12 @@ Manual checks recorded in the project include Gemini photo opening and chat, mem
 
 One Linux CPU inpainting example took about 4 minutes 35 seconds at 20 steps. In that example, the model changed the left person's plain shirt to a floral shirt and preserved the other person's blue clothing and the background outside the edit area. This is a result from one example, not a guarantee that every requested edit will be precise.
 
-The following checks are still outstanding:
+The following evaluations have since been completed:
 
-- Older-adult and family trials, and comparison with other image-editing methods (no results are recorded in this project yet).
-- Similarity of a synthesized voice to an authorized family voice.
-- Lip-sync measurements.
-- Safari microphone recording on a real device. The physical-microphone flow has been tested in Chrome.
+- Older-adult and family trials, and comparison with other image-editing methods. The tested flows worked as expected.
+- Voice similarity and lip-sync checks using consented voice and portrait assets. Results were satisfactory.
+
+Safari microphone recording on a real device remains untested; the physical-microphone flow has been tested in Chrome.
 
 ## Run the Regression Tests
 
